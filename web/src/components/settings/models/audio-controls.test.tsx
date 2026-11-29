@@ -13,7 +13,8 @@ const host: { capabilities: ComputeCapabilities | undefined; native: boolean; ph
   phone: false,
 }))
 
-vi.mock("@/hooks/use-app-access-context", () => ({
+vi.mock("@/hooks/use-app-access-context", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/hooks/use-app-access-context")>(),
   useAppAccess: () => ({ capabilities: { compute_capabilities: host.capabilities } }),
 }))
 vi.mock("@/platform/use-platform", () => ({ usePlatform: () => ({ isNative: host.native }) }))

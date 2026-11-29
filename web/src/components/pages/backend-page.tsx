@@ -66,7 +66,8 @@ const backendTabs: Array<{ value: BackendTab; label: string }> = [
 
 // Older links point at tabs that are now part of 系统.
 function backendTabFromParam(requested: string | undefined): BackendTab {
-  return backendTabs.some((tab) => tab.value === requested) ? requested as BackendTab : "system"
+  if (requested === "queue") return "tasks"
+  return backendTabs.find((tab) => tab.value === requested)?.value ?? "system"
 }
 
 function formatBytes(value: number) {
@@ -83,7 +84,7 @@ function TaskQueuePanel() {
   const { tasks } = useActiveTasks()
   const count = tasks.length
   return (
-    <Card className="gap-0 py-0 shadow-none">
+    <Card className="flex h-full min-h-0 flex-col gap-0 py-0 shadow-none">
       <CardHeader className="border-b py-4">
         <CardTitle>任务队列</CardTitle>
         <CardDescription>与标题栏「活动」面板相同：进行中、排队、暂停和最近失败的任务</CardDescription>
@@ -266,15 +267,15 @@ function LogPanel({ active, online, initialSearch = "" }: { active: boolean; onl
 
   return (
     <>
-      <Card className="gap-0 py-0 shadow-none">
-        <CardHeader className="border-b py-3">
-          <div className="flex flex-wrap items-center gap-3">
+      <Card className="flex h-full min-h-0 flex-col gap-0 py-0 shadow-none">
+        <CardHeader className="max-h-[42dvh] shrink-0 overflow-y-auto border-b py-2">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
             <label className="flex min-h-8 items-center gap-2 text-sm font-medium">
               <Switch checked={live} onCheckedChange={setLive} aria-label="实时跟随" />
               实时跟随
             </label>
             <Select value={selectedFile} onValueChange={(value) => void loadFile(value)}>
-              <SelectTrigger className="w-full sm:w-56" aria-label="日志文件">
+              <SelectTrigger className="w-full min-w-0 sm:w-72" aria-label="日志文件">
                 <SelectValue placeholder="选择日志文件" />
               </SelectTrigger>
               <SelectContent>
@@ -288,7 +289,7 @@ function LogPanel({ active, online, initialSearch = "" }: { active: boolean; onl
               </SelectContent>
             </Select>
             <Select value={level} onValueChange={setLevel}>
-              <SelectTrigger className="w-32" aria-label="日志级别"><SelectValue /></SelectTrigger>
+              <SelectTrigger className="min-w-20 flex-1 sm:w-28 sm:flex-none" aria-label="日志级别"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectGroup>
                   {["ALL", "DEBUG", "INFO", "WARN", "ERROR", "CRIT"].map((item) => <SelectItem key={item} value={item}>{item}</SelectItem>)}
@@ -296,7 +297,7 @@ function LogPanel({ active, online, initialSearch = "" }: { active: boolean; onl
               </SelectContent>
             </Select>
             <Select value={moduleName} onValueChange={setModuleName}>
-              <SelectTrigger className="w-40" aria-label="日志模块"><SelectValue /></SelectTrigger>
+              <SelectTrigger className="min-w-24 flex-1 sm:w-40 sm:flex-none" aria-label="日志模块"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectGroup>
                   <SelectItem value="ALL">全部模块</SelectItem>
@@ -304,7 +305,7 @@ function LogPanel({ active, online, initialSearch = "" }: { active: boolean; onl
                 </SelectGroup>
               </SelectContent>
             </Select>
-            <div className="relative min-w-56 flex-1">
+            <div className="relative min-w-0 basis-full sm:min-w-48 sm:flex-1 sm:basis-auto">
               <HugeiconsIcon icon={Search01Icon} className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="过滤日志内容、模块或任务 ID" className="pl-8" />
             </div>
@@ -320,8 +321,8 @@ function LogPanel({ active, online, initialSearch = "" }: { active: boolean; onl
           </div>
         </CardHeader>
         {error ? <div className="border-b px-4 py-2 text-sm text-destructive" role="alert">日志读取失败：{error}</div> : null}
-        <CardContent className="p-0">
-          <div ref={scrollRef} className="h-[calc(100dvh-23rem)] min-h-[420px] overflow-y-auto">
+        <CardContent className="min-h-0 flex-1 p-0">
+          <div ref={scrollRef} className="h-full overflow-y-auto overscroll-contain">
             {loading && entries.length === 0 ? (
               <div className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
                 <HugeiconsIcon icon={Loading03Icon} className="animate-spin" />
@@ -337,11 +338,11 @@ function LogPanel({ active, online, initialSearch = "" }: { active: boolean; onl
                   onClick={() => setSelectedEntry(entry)}
                   className="block w-full border-b px-4 py-2.5 text-left transition-colors [content-visibility:auto] hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 >
-                  <span className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
                     <time className="tabular-nums text-muted-foreground">{formatLogTime(entry.timestamp)}</time>
                     <LogLevelBadge level={entry.level} />
-                    <span className="font-mono text-muted-foreground">{entry.module || "raw"}</span>
-                    {entry.task_id ? <span className="font-mono text-muted-foreground">任务 {entry.task_id}</span> : null}
+                    <span className="min-w-0 break-all font-mono text-muted-foreground">{entry.module || "raw"}</span>
+                    {entry.task_id ? <span className="min-w-0 basis-full break-all font-mono text-muted-foreground sm:basis-auto">任务 {entry.task_id}</span> : null}
                   </span>
                   <span className="mt-1 block whitespace-pre-wrap break-words font-mono text-xs leading-5 sm:text-sm">{entry.message}</span>
                 </button>
@@ -349,7 +350,7 @@ function LogPanel({ active, online, initialSearch = "" }: { active: boolean; onl
             )}
           </div>
         </CardContent>
-        <div className="grid min-h-11 grid-cols-3 items-center border-t px-4 text-xs text-muted-foreground">
+        <div className="grid min-h-11 shrink-0 grid-cols-3 items-center border-t px-4 text-xs text-muted-foreground">
           <span>{filteredEntries.length.toLocaleString("zh-CN")} / {entries.length.toLocaleString("zh-CN")} 条</span>
           <span className="flex items-center justify-center gap-2"><span className={cn("size-2 rounded-full", connected ? "bg-primary" : "bg-destructive")} />{connected ? "连接正常" : "连接中断"}</span>
           <Button variant="ghost" size="sm" className="justify-self-end" onClick={() => setLive((current) => !current)}>
@@ -374,9 +375,9 @@ export function BackendPage() {
   }
 
   return (
-    <section className="h-full min-h-0 overflow-y-auto bg-background">
-      <div className="mx-auto flex w-full max-w-[1920px] flex-col gap-4 p-3 pb-8 sm:p-6">
-        <header className="min-w-0">
+    <section className={cn("h-full min-h-0 bg-background", activeTab === "logs" ? "overflow-hidden" : "overflow-y-auto")}>
+      <div className={cn("mx-auto flex w-full max-w-[1920px] flex-col p-3 sm:p-6", activeTab === "logs" ? "h-full min-h-0 gap-2 py-2 sm:py-3" : "gap-4 pb-8")}>
+        <header className={cn("min-w-0 shrink-0", activeTab === "logs" && "max-lg:hidden [@media(max-height:560px)]:hidden")}>
           <div className="flex items-center gap-2 text-lg font-semibold md:text-xl">
             <HugeiconsIcon icon={ComputerTerminal01Icon} className="size-5 text-primary" />
             后端
@@ -384,8 +385,8 @@ export function BackendPage() {
           <p className="mt-1 text-sm text-muted-foreground">GPU、磁盘、任务队列和日志。</p>
         </header>
 
-        <Tabs value={activeTab} onValueChange={showTab} className="gap-0">
-          <div className="grid min-w-0 gap-4 lg:grid-cols-[11rem_minmax(0,1fr)] lg:items-start">
+        <Tabs value={activeTab} onValueChange={showTab} className={cn("gap-0", activeTab === "logs" && "min-h-0 flex-1")}>
+          <div className={cn("grid min-w-0 gap-2 lg:grid-cols-[11rem_minmax(0,1fr)] lg:gap-4", activeTab === "logs" ? "min-h-0 flex-1 grid-rows-[auto_minmax(0,1fr)] lg:grid-rows-1" : "lg:items-start")}>
             <aside className="min-w-0 lg:sticky lg:top-4">
               <div className="overflow-x-auto rounded-lg border p-1">
                 <TabsList className="flex w-full justify-start gap-1 bg-transparent p-0 group-data-horizontal/tabs:h-auto lg:flex-col">
@@ -393,7 +394,7 @@ export function BackendPage() {
                     <TabsTrigger
                       key={tab.value}
                       value={tab.value}
-                      className="h-10 min-w-24 flex-none justify-center px-3 data-active:bg-muted data-active:text-primary data-active:shadow-none lg:w-full lg:justify-start"
+                      className="min-h-9 min-w-0 flex-1 justify-center whitespace-nowrap px-1 lg:flex-none lg:px-3 data-active:bg-muted data-active:text-primary data-active:shadow-none lg:w-full lg:justify-start"
                     >
                       {tab.label}
                     </TabsTrigger>
@@ -402,12 +403,12 @@ export function BackendPage() {
               </div>
             </aside>
 
-            <div className="flex min-w-0 flex-col gap-4">
+            <div className="flex min-h-0 min-w-0 flex-col">
               <TabsContent value="system">
                 <SystemPanel active={activeTab === "system"} onShowQueue={() => showTab("tasks")} />
               </TabsContent>
               <TabsContent value="tasks"><TaskQueuePanel /></TabsContent>
-              <TabsContent value="logs">
+              <TabsContent value="logs" className="min-h-0">
                 <LogPanel key={route.params.q ?? ""} active={activeTab === "logs"} online={online} initialSearch={route.params.q ?? ""} />
               </TabsContent>
             </div>

@@ -4,6 +4,9 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import "@testing-library/jest-dom/vitest"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
+import { AppAccessContext, type AppAccessValue } from "@/hooks/use-app-access-context"
+import { api } from "@/lib/api"
+import { SettingsReadOnly } from "./read-only"
 import { SettingsSaveErrors } from "./save-errors"
 import { PathPickerRow, ProxySetting, SettingRow } from "./setting-controls"
 
@@ -20,28 +23,54 @@ function choose(trigger: HTMLElement, option: string) {
 }
 
 describe("PathPickerRow", () => {
-  it("saves a manually entered server directory", async () => {
+  const picker = (onSave: (key: string, value: unknown) => Promise<void>, pickerLabel: string, value = "") => (
+    <PathPickerRow label="模型路径" settingKey="model_path" value={value} onSave={onSave}
+      saving={{}} saved={{}} title="选择模型路径" pickerLabel={pickerLabel} />
+  )
+
+  it("browses drives, folders and files before saving the selection", async () => {
     const onSave = vi.fn().mockResolvedValue(undefined)
-    const prompt = vi.spyOn(window, "prompt").mockReturnValue("C:\\Models\\Qwen3")
-
-    render(
-      <PathPickerRow
-        label="模型路径"
-        settingKey="sherpa_model_root"
-        value=""
-        onSave={onSave}
-        saving={{}}
-        saved={{}}
-        title="选择 sherpa-onnx 模型根目录"
-      />,
-    )
-
-    fireEvent.click(screen.getByRole("button", { name: "选择" }))
-
-    await waitFor(() => {
-      expect(prompt).toHaveBeenCalledWith("选择 sherpa-onnx 模型根目录", "")
+    const drives = vi.spyOn(api.filesystem, "drives").mockResolvedValue({
+      success: true, drives: [{ name: "C:", path: "C:/", is_dir: true }],
     })
-    expect(onSave).toHaveBeenCalledWith("sherpa_model_root", "C:\\Models\\Qwen3")
+    const browse = vi.spyOn(api.filesystem, "browse").mockImplementation(async (path) => ({
+      success: true, path, items: path === "C:/"
+        ? [{ name: "Models", path: "C:/Models", is_dir: true, size: null }]
+        : [{ name: "qwen.gguf", path: "C:/Models/qwen.gguf", is_dir: false, size: 100 }],
+    }))
+    render(picker(onSave, "选择文件"))
+    fireEvent.click(screen.getByRole("button", { name: "选择文件" }))
+    expect(await screen.findByRole("dialog", { name: "选择模型路径" })).toBeInTheDocument()
+    fireEvent.click(await screen.findByRole("button", { name: "C:" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Models" }))
+    fireEvent.click(await screen.findByRole("button", { name: "qwen.gguf" }))
+    expect(drives).toHaveBeenCalledOnce()
+    expect(browse).toHaveBeenLastCalledWith("C:/Models", "all")
+    expect(onSave).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole("button", { name: "使用此路径" }))
+    expect(onSave).toHaveBeenCalledWith("model_path", "C:/Models/qwen.gguf")
+    expect(screen.getByLabelText("模型路径")).toHaveAttribute("title", "C:/Models/qwen.gguf")
+  })
+
+  it("offers manual entry when the server disables filesystem browsing", async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined)
+    const drives = vi.spyOn(api.filesystem, "drives")
+    const access = { capabilities: { filesystem_browse: false } } as AppAccessValue
+    render(<AppAccessContext.Provider value={access}>{picker(onSave, "选择文件夹")}</AppAccessContext.Provider>)
+    fireEvent.click(screen.getByRole("button", { name: "选择文件夹" }))
+    fireEvent.change(screen.getByRole("textbox", { name: "路径" }), { target: { value: "/long/server/path" } })
+    fireEvent.click(screen.getByRole("button", { name: "使用此路径" }))
+    expect(drives).not.toHaveBeenCalled()
+    expect(onSave).toHaveBeenCalledWith("model_path", "/long/server/path")
+  })
+
+  it("shows the entire value while read-only", () => {
+    const value = "/long/server/path/for/reading/the/full/path/qwen.gguf"
+    const onSave = vi.fn()
+    render(<SettingsReadOnly.Provider value>{picker(onSave, "选择文件", value)}</SettingsReadOnly.Provider>)
+    expect(screen.getByText(value)).toHaveAttribute("title", value)
+    expect(screen.queryByRole("button", { name: "选择文件" })).not.toBeInTheDocument()
+    expect(onSave).not.toHaveBeenCalled()
   })
 })
 

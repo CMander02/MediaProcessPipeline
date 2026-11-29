@@ -205,3 +205,27 @@ def test_editor_write_rejects_stale_baseline_without_losing_new_content(tmp_path
     })
     assert response.status_code == 409
     assert path.read_text(encoding="utf-8") == "newer edit"
+
+
+def test_media_endpoint_caches_heic_disguised_as_jpeg(tmp_path, monkeypatch):
+    from app.services.archiving import thumbnails
+
+    client = _client(tmp_path, monkeypatch)
+    media = tmp_path / "image.jpg"
+    heic = bytes.fromhex("00000018667479706865696300000000686569636d696631")
+    jpeg = b"\xff\xd8\xfffixture"
+    media.write_bytes(heic)
+    transcodes = []
+
+    def transcode(data, *, source_path):
+        transcodes.append((data, source_path))
+        return jpeg
+
+    monkeypatch.setattr(thumbnails, "transcode_heic_to_jpeg_bytes", transcode)
+    for _ in range(2):
+        response = client.get("/api/filesystem/media", params={"path": str(media)})
+        assert response.status_code == 200
+        assert response.headers["content-type"] == "image/jpeg"
+        assert response.content == jpeg
+    assert transcodes == [(heic, media)]
+    assert media.read_bytes() == heic

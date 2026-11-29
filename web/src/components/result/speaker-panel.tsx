@@ -174,7 +174,7 @@ export function SpeakerPanel({
       <div className="space-y-1">
       {statusLine}
       <div className="flex min-w-0 items-center gap-1.5">
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto" role="group" aria-label="说话人">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [scrollbar-width:thin]" role="group" aria-label="说话人">
           {speakers.map((speaker) => (
             <button
               key={speaker.name}

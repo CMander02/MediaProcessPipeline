@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react"
+import { libraryFolderOptionLabel } from "@/lib/library-types"
 import { HugeiconsIcon } from "@hugeicons/react"
 import {
   Cancel01Icon, FileAudioIcon, FileVideoIcon, FolderOpenIcon, Loading03Icon, PlayIcon, Upload01Icon,
@@ -754,24 +755,24 @@ export function SourceComposer({ mode, onSubmitted, onCancel, onNavigate }: Sour
       {!online && <p className="text-sm text-muted-foreground">连接服务器后才能提交。</p>}
       </div>
 
-      <div className="flex shrink-0 flex-wrap items-center gap-2">
+      <div className="flex shrink-0 flex-wrap items-center gap-2 max-md:[&_button]:min-h-10">
         {urlEntries.map((entry) => {
           const information = meta[entry.key]
           if (!information || information === "loading" || !isMultiPart(information.collection)) return null
           return <label key={entry.key} className="flex w-full items-center gap-2 text-sm"><input type="checkbox" checked={collectionFolders.has(entry.source)} disabled={submitting} onChange={(event) => setCollectionFolders((current) => { const next = new Set(current); if (event.target.checked) next.add(entry.source); else next.delete(entry.source); return next })} />以「{information.collection.title || information.title || "此合集"}」创建文件夹</label>
         })}
-        <label className="flex items-center gap-2 text-sm">导入到<select className="h-9 max-w-52 rounded-md border bg-background px-2" aria-label="导入到文件夹" value={destination} disabled={submitting} onChange={(event) => setDestination(event.target.value)}><option value="auto">自动归入已识别合集</option><option value="none">未归类</option>{folders.map((folder) => <option key={folder.id} value={folder.id}>{folder.name}</option>)}</select></label>
+        <label className="flex min-w-0 items-center gap-2 whitespace-nowrap text-sm max-md:w-full">导入到<select className="h-9 min-w-0 max-w-52 rounded-md border bg-background px-2" aria-label="导入到文件夹" value={destination} disabled={submitting} onChange={(event) => setDestination(event.target.value)}><option value="auto">自动归入已识别合集</option><option value="none">未归类</option>{folders.map((folder) => <option key={folder.id} value={folder.id}>{libraryFolderOptionLabel(folder, folders)}</option>)}</select></label>
         <label className="flex items-center gap-1.5 text-xs"><input type="checkbox" checked={moveExisting} disabled={submitting} onChange={(event) => setMoveExisting(event.target.checked)} />移动已有归属的内容</label>
-        <p className="min-w-0 flex-1 text-sm text-muted-foreground">
+        <p className="min-w-0 basis-full text-sm text-muted-foreground empty:hidden md:flex-1 md:basis-44">
           {uploadingCount > 0 ? `${uploadingCount} 个文件上传中…`
             : total > 100 ? `已选 ${total} 项，将分 ${Math.ceil(total / 100)} 批提交，每批最多 100 项`
               : total > 0 ? `预计新增 ${preview.fresh} · 复用 ${preview.reused} · 处理中 ${preview.active}${preview.needsAction ? ` · 待操作 ${preview.needsAction}` : ""}${preview.unknown ? ` · 状态未确认 ${preview.unknown}` : ""}`
-              : mode === "dialog" ? "Ctrl+Enter 开始处理" : ""}
+              : mode === "dialog" ? <span className="hidden md:inline">Ctrl+Enter 开始处理</span> : null}
         </p>
         {mode === "dialog" && (
-          <Button type="button" variant="ghost" onClick={onCancel} disabled={submitting}>取消</Button>
+          <Button type="button" variant="ghost" className="ml-auto" onClick={onCancel} disabled={submitting}>取消</Button>
         )}
-        <Button type="button" disabled={!canSubmit} onClick={() => void handleSubmit()} className="min-w-28 text-base">
+        <Button type="button" disabled={!canSubmit} onClick={() => void handleSubmit()} className="min-w-28 shrink-0 text-base">
           <HugeiconsIcon icon={submitting ? Loading03Icon : PlayIcon} className={cn("size-4", submitting && "animate-spin")} />
           {submitting ? "提交中…" : total > 1 ? `开始处理（${total} 个）` : "开始处理"}
         </Button>

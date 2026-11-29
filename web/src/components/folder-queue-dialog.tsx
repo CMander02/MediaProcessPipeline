@@ -163,7 +163,7 @@ export function FolderQueueDialog({ open, onOpenChange, options, targetWorkerId,
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-2xl max-h-[80vh] flex flex-col gap-0 p-0">
+      <DialogContent className="flex max-h-[calc(100dvh-1rem)] flex-col gap-0 p-0 sm:max-w-2xl">
         <DialogHeader className="px-4 pt-4 pb-3 shrink-0">
           <DialogTitle>选择文件夹批量处理</DialogTitle>
         </DialogHeader>
@@ -182,15 +182,15 @@ export function FolderQueueDialog({ open, onOpenChange, options, targetWorkerId,
             </Button>
           </form>
 
-          <div className="flex gap-3 flex-1 min-h-0 overflow-hidden">
+          <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden sm:flex-row sm:gap-3">
             {/* Drive sidebar */}
             {drives.length > 0 && (
-              <div className="w-24 shrink-0 flex flex-col gap-0.5 overflow-y-auto">
-                <p className="text-[10px] text-muted-foreground uppercase tracking-wider px-1 mb-1">驱动器</p>
+              <div className="flex shrink-0 items-center gap-1 overflow-x-auto sm:w-24 sm:flex-col sm:items-stretch sm:overflow-y-auto">
+                <p className="text-[10px] text-muted-foreground shrink-0 px-1 uppercase tracking-wider sm:mb-1">驱动器</p>
                 {drives.map((d) => (
                   <button
                     key={d.path}
-                    className="flex items-center gap-1.5 px-2 py-1.5 rounded text-xs hover:bg-muted transition-colors text-left"
+                    className="flex min-h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded px-2 py-1.5 text-xs hover:bg-muted transition-colors text-left"
                     onClick={() => browse(d.path)}
                   >
                     <HugeiconsIcon icon={HardDriveIcon} className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
@@ -298,7 +298,12 @@ export function FolderQueueDialog({ open, onOpenChange, options, targetWorkerId,
           </div>
         </div>
 
-        <DialogFooter className="px-4 py-3 shrink-0 border-t mt-3">
+        {!submitting && !done && (scanning || !selectedFolder || mediaFiles.length === 0) && (
+          <p id="folder-submit-hint" role="status" className="px-4 pt-2 text-xs text-muted-foreground">
+            {scanning ? "正在扫描目录…" : selectedFolder ? "所选目录没有可处理的音视频文件。" : "请选择包含音视频文件的目录。"}
+          </p>
+        )}
+        <DialogFooter className="mx-0 mb-0 mt-2 flex-row flex-wrap justify-end px-4 py-2 [&_button]:min-h-10">
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={submitting}>
             {done ? "关闭" : "取消"}
           </Button>
@@ -310,6 +315,7 @@ export function FolderQueueDialog({ open, onOpenChange, options, targetWorkerId,
           ) : (
             <Button
               onClick={handleSubmitAll}
+              aria-describedby={!done && (scanning || !selectedFolder || mediaFiles.length === 0) ? "folder-submit-hint" : undefined}
               disabled={!selectedFolder || mediaFiles.length === 0 || done || scanning}
             >
               <HugeiconsIcon icon={PlayIcon} className="h-4 w-4 mr-1.5" />

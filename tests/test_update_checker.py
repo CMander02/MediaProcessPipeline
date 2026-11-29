@@ -374,3 +374,126 @@ async def test_system_routes_download_authorization_and_network_errors(runtime, 
         transport=httpx.ASGITransport(app, client=("127.0.0.1", 5000)), base_url="http://localhost"
     ) as client:
         assert (await client.post("/api/system/update/download", json={})).status_code == 200
+
+
+def test_cli_falls_back_on_connection_refused_but_preserves_explicit_remote_and_http_errors(
+    runtime, monkeypatch
+):
+    import json
+
+    from app.cli.client import MppClient
+    from app.cli.commands import system
+    from app.cli.main import app
+    from typer.testing import CliRunner
+
+    github = GitHub()
+    monkeypatch.setattr(system, "get_update_checker", github.checker)
+    http_error = None
+
+    def respond(request):
+        if http_error:
+            return httpx.Response(http_error, json={"detail": "requires token"})
+        raise httpx.ConnectError("daemon is down", request=request)
+
+    def client():
+        api = MppClient()
+        api.close()
+        api._client = httpx.Client(
+            base_url=api.base_url, transport=httpx.MockTransport(respond)
+        )
+        return api
+
+    monkeypatch.setattr(system, "client", client)
+    runner = CliRunner()
+    check = runner.invoke(app, ["--json", "update", "check", "--force"])
+    assert check.exit_code == 0, check.output
+    assert json.loads(check.stdout)["data"]["latest_version"] == VERSION
+    download = runner.invoke(app, ["--json", "update", "download", "--asset", SERVER])
+    assert download.exit_code == 0, download.output
+    payload = json.loads(download.stdout)["data"]
+    assert Path(payload["path"]).read_bytes() == CONTENT
+    assert payload["sha256"] == hashlib.sha256(CONTENT).hexdigest()
+    assert len(github.requests) == 3
+
+    for params in (["--server", "https://remote.example"],
+                   ["--server", "http://localhost:18000", "--remote"]):
+        result = runner.invoke(app, ["--json", *params, "update", "check"])
+        assert result.exit_code == 3, result.output
+        assert json.loads(result.stdout)["error"]["code"] == "connection_failed"
+    http_error = 403
+    result = runner.invoke(app, ["--json", "update", "download"])
+    assert result.exit_code == 4, result.output
+    assert json.loads(result.stdout)["error"]["message"] == "requires token"
+    assert len(github.requests) == 3
+
+
+def test_auto_download_cli_records_success_and_reuses_the_verified_package(runtime, monkeypatch):
+    import json
+
+    from app.cli.commands import system
+    from app.cli.main import app
+    from typer.testing import CliRunner
+
+    github = GitHub()
+    monkeypatch.setattr(system, "get_update_checker", github.checker)
+    runner = CliRunner()
+
+    def run(*args):
+        result = runner.invoke(app, ["--json", "--local", "update", "auto-download", *args])
+        assert result.exit_code == 0, result.output
+        return json.loads(result.stdout)["data"]
+
+    first = run()
+    assert first["status"] == "downloaded"
+    assert Path(first["path"]).read_bytes() == CONTENT
+    seen = len(github.requests)
+    assert run()["status"] == "skipped"
+    assert len(github.requests) == seen
+    assert run("--force")["status"] == "already_downloaded"
+    assert sum(request.url.path.endswith(SERVER) for request in github.requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_auto_download_rate_limits_two_checkers_but_allows_retry_after_failure(runtime):
+    github = GitHub()
+    github.tamper = True
+    with pytest.raises(updates.UpdateError, match="SHA-256"):
+        await github.checker().auto_download()
+    github.tamper = False
+    results = await asyncio.gather(
+        github.checker().auto_download(), github.checker().auto_download()
+    )
+    assert {result["status"] for result in results} == {"downloaded", "skipped"}
+    assert sum(request.url.path.endswith(SERVER) for request in github.requests) == 2
+
+
+@pytest.mark.asyncio
+async def test_auto_download_skips_installers_for_current_release_and_rechecks_next_day(
+    runtime, monkeypatch
+):
+    github = GitHub()
+    monkeypatch.setattr(updates, "__version__", VERSION)
+    now = 10_000_000
+    monkeypatch.setattr(updates.time, "time", lambda: now)
+    assert (await github.checker().auto_download())["status"] == "up_to_date"
+    now += updates.DAILY_SECONDS - 1
+    assert (await github.checker().auto_download())["status"] == "skipped"
+    now += 1
+    assert (await github.checker().auto_download())["status"] == "up_to_date"
+    assert [request.url.host for request in github.requests] == ["api.github.com"] * 2
+
+
+@pytest.mark.asyncio
+async def test_scheduled_runs_next_local_day_after_a_late_check(runtime, monkeypatch):
+    from datetime import datetime
+
+    github = GitHub()
+    monkeypatch.setattr(updates, "__version__", VERSION)
+    now = datetime(2026, 11, 29, 10).timestamp()
+    monkeypatch.setattr(updates.time, "time", lambda: now)
+    assert (await github.checker().auto_download(daily=True))["status"] == "up_to_date"
+    assert (await github.checker().auto_download(daily=True))["status"] == "skipped"
+    now = datetime(2026, 11, 30, 4).timestamp()
+    assert (await github.checker().auto_download())["status"] == "skipped"
+    assert (await github.checker().auto_download(daily=True))["status"] == "up_to_date"
+    assert [request.url.host for request in github.requests] == ["api.github.com"] * 2

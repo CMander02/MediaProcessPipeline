@@ -1,4 +1,5 @@
 import { useMemo } from "react"
+import { formatSpeakerLabel } from "@/lib/srt"
 import { parseSummaryMarkdown } from "@/lib/markdown"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { MarkdownRenderer } from "./markdown-renderer"
@@ -20,7 +21,7 @@ export function SummaryTab({ content, scrollable = true }: SummaryTabProps) {
       lead.trim(),
       keyFacts ? `## 核心要点\n\n${keyFacts}` : "",
       sections.trim(),
-    ].filter(Boolean).join("\n\n")
+    ].filter(Boolean).join("\n\n").replace(/\bUnknown-[a-z0-9]+\b/gi, formatSpeakerLabel)
   }, [parsed])
 
   if (!content) {
@@ -31,7 +32,7 @@ export function SummaryTab({ content, scrollable = true }: SummaryTabProps) {
 
   const article = (
       <div className="p-4">
-        <article className="prose prose-sm dark:prose-invert max-w-none">
+        <article className="prose prose-sm dark:prose-invert mx-auto max-w-[76ch]">
           <MarkdownRenderer highlight>{displayContent}</MarkdownRenderer>
         </article>
       </div>

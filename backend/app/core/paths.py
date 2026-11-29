@@ -89,13 +89,14 @@ class WorkspacePaths:
             "uvr",
             "search",
             "updates",
+            "browser_image_cache",
         }:
             raise ValueError(f"Unknown temporary directory owner: {owner}")
         if self.version == 2:
             return self.root / "tmp" / owner
         if owner in {"uploads", "manual_task"}:
             return self.root / owner
-        if owner in {"pyannote", "search"}:
+        if owner in {"pyannote", "search", "browser_image_cache"}:
             return self.root / ".cache" / owner
         if owner in {"download", "uvr", "asr-alignment", "updates"}:
             return self.root / "tmp" / owner

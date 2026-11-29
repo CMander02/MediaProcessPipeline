@@ -140,6 +140,10 @@ export function libraryHash(): string {
   return lastLibraryHash
 }
 
+export function primaryNavigationHash(target: Route["page"], current: Route["page"]): string {
+  return target === "files" && current !== "files" ? libraryHash() : `#/${target}`
+}
+
 export function navigate(hash: string, options?: { replace?: boolean }) {
   if (hash === currentHash) return
   const proceed = () => commitNavigation(hash, options)

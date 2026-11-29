@@ -629,7 +629,7 @@ def test_ytdlp_settings_endpoints_report_status_and_schedule_restart(tmp_path, m
     assert scheduled == [1.0]
 
 
-def test_ytdlp_upgrade_uses_uv_sync_to_persist_lock(monkeypatch):
+def test_ytdlp_upgrade_targets_the_runtime_python(monkeypatch):
     from app.services.ingestion import ytdlp_version
 
     versions = iter(["2026.6.9", "2026.7.4"])
@@ -640,29 +640,28 @@ def test_ytdlp_upgrade_uses_uv_sync_to_persist_lock(monkeypatch):
 
     def fake_run_upgrade_command(cmd: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
         commands.append(cmd)
-        return subprocess.CompletedProcess(cmd, 0, stdout="synced", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="installed", stderr="")
 
     monkeypatch.setattr(ytdlp_version, "_run_upgrade_command", fake_run_upgrade_command)
 
     result = ytdlp_version.upgrade()
 
-    project_root = str(Path(ytdlp_version.__file__).resolve().parents[4])
     assert result["ok"] is True
     assert result["old"] == "2026.6.9"
     assert result["new"] == "2026.7.4"
     assert commands == [
         [
             "uv",
-            "sync",
-            "--project",
-            project_root,
+            "pip",
+            "install",
             "--python",
             sys.executable,
-            "--inexact",
             "--upgrade-package",
-            "yt-dlp>=2026.6.9",
+            "yt-dlp",
             "--prerelease",
             "disallow",
+            "yt-dlp[default]>=2026.6.9",
+            "--no-config",
             "--default-index",
             ytdlp_version._SOURCES[0][1],
         ]

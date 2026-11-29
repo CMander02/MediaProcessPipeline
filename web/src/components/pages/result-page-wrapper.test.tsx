@@ -51,3 +51,11 @@ it("remounts direct archive routes so drafts, media and task controls stay with 
   rerender(<ResultPageWrapper />)
   expect(JSON.parse(screen.getByTestId("resolved").textContent!).mountedPath).toBe("/B")
 })
+
+it("opens the archive path recorded by a completed task", async () => {
+  mocks.get.mockResolvedValueOnce({ result: { archive: { output_dir: "/nested/archive" } } })
+  render(<ResultPageWrapper />)
+  expect(JSON.parse((await screen.findByTestId("resolved")).textContent!)).toMatchObject({
+    archivePath: "/nested/archive", taskId: "A",
+  })
+})

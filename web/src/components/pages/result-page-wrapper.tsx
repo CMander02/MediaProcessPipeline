@@ -32,7 +32,7 @@ export function ResultPageWrapper() {
 
   // Legacy task route — resolve output_dir then redirect to archive view
   if (route.resultType === "task" && route.resultId) {
-    return <TaskResolver key={route.resultId} taskId={route.resultId} />
+    return <TaskResolver key={route.resultId} taskId={route.resultId} startAt={startSeconds(route.params.t)} />
   }
 
   // Fallback
@@ -43,35 +43,31 @@ export function ResultPageWrapper() {
   )
 }
 
-/** Fetches task, redirects to archive view if output_dir exists, else shows legacy live view. */
-function TaskResolver({ taskId }: { taskId: string }) {
-  const [resolved, setResolved] = useState<"loading" | "live" | "archive">("loading")
-  const [outputDir, setOutputDir] = useState<string | null>(null)
+type TaskResultLocation = { kind: "loading" | "live" } | { kind: "archive"; path: string }
+
+function TaskResolver({ taskId, startAt }: { taskId: string; startAt?: number }) {
+  const [location, setLocation] = useState<TaskResultLocation>({ kind: "loading" })
 
   useEffect(() => {
     let cancelled = false
     api.tasks.get(taskId).then((task) => {
       if (cancelled) return
-      const dir = task.result?.output_dir as string | undefined
-      if (dir) {
-        setOutputDir(dir)
-        setResolved("archive")
-      } else {
-        setResolved("live")
-      }
+      const archive = task.result?.archive
+      const path = task.result?.output_dir ?? (archive && typeof archive === "object" && "output_dir" in archive ? archive.output_dir : undefined)
+      setLocation(typeof path === "string" && path ? { kind: "archive", path } : { kind: "live" })
     }).catch(() => {
       if (cancelled) return
-      setResolved("live")
+      setLocation({ kind: "live" })
     })
     return () => { cancelled = true }
   }, [taskId])
 
-  if (resolved === "loading") {
+  if (location.kind === "loading") {
     return <LoadingState title="正在加载任务" className="h-full" />
   }
 
-  if (resolved === "archive" && outputDir) {
-    return <ResultPageComplete archivePath={outputDir} taskId={taskId} />
+  if (location.kind === "archive") {
+    return <ResultPageComplete archivePath={location.path} taskId={taskId} startAt={startAt} />
   }
 
   return <ResultPageLive taskId={taskId} />

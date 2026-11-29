@@ -30,7 +30,7 @@ export function NoteMarkdown({ content, archivePath, sep }: { content: string; a
   const displayContent = formatSourceDescriptionMarkdown(content)
 
   return (
-    <div className="prose prose-sm max-w-none dark:prose-invert">
+    <div className="prose prose-sm mx-auto max-w-[76ch] dark:prose-invert">
       <MarkdownRenderer
         components={{
           img: ({ src, alt }) => (
@@ -152,7 +152,7 @@ function ArticleNoteMarkdown({ content, archivePath, sep }: { content: string; a
   }
 
   return (
-    <div className="prose prose-sm max-w-none dark:prose-invert">
+    <div className="prose prose-sm mx-auto max-w-[76ch] dark:prose-invert">
       {segments.map((segment, index) => {
         if (segment.kind === "markdown") {
           return (
@@ -212,12 +212,14 @@ export function ArticleNoteReader({
   sep,
   descriptions,
   isProcessing,
+  scrollable = true,
 }: {
   content: string | null
   archivePath: string
   sep: string
   descriptions: ImageDescription[]
   isProcessing?: boolean
+  scrollable?: boolean
 }) {
   const showLocalImages = !markdownHasInlineImages(content)
   const localImages = showLocalImages ? descriptions.filter((item) => item.image_path) : []
@@ -228,7 +230,7 @@ export function ArticleNoteReader({
   }))
 
   return (
-    <div className="h-full overflow-y-auto rounded-lg border bg-background">
+    <div className={scrollable ? "h-full overflow-y-auto rounded-lg border bg-background" : "rounded-lg border bg-background"}>
       <div className="mx-auto max-w-3xl px-6 py-6">
         {content ? (
           <ArticleNoteMarkdown content={content} archivePath={archivePath} sep={sep} />

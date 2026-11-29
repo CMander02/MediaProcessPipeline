@@ -34,7 +34,7 @@ describe("library view controls", () => {
 
     const splitButton = screen.getByRole("button", { name: "分栏视图" })
     expect(splitButton.getAttribute("aria-pressed")).toBe("true")
-    expect(window.matchMedia).toHaveBeenCalledWith("(max-width: 1099px)")
+    expect(window.matchMedia).toHaveBeenCalledWith("(width < 1100px)")
     fireEvent.click(splitButton)
     expect(library.setView).toHaveBeenLastCalledWith("split")
 

@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { MobileBottomNav } from "@/components/app-shell/mobile-bottom-nav"
 import { navigate } from "@/lib/router"
 
-vi.mock("@/lib/router", () => ({ navigate: vi.fn() }))
+vi.mock("@/lib/router", async (importOriginal) => ({ ...await importOriginal<typeof import("@/lib/router")>(), navigate: vi.fn() }))
 
 afterEach(() => {
   cleanup()

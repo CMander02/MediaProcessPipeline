@@ -59,7 +59,6 @@ import { RerunConfirmDialog } from "@/components/rerun-confirm-dialog"
 import { notifyError, notifySuccess } from "@/lib/notify"
 
 const PAGE_SIZE = 28
-const PHONE_BATCH = 24
 const RETRY_BATCH = 500
 const AUTO_CHECK_AFTER_MS = 30 * 60 * 1000
 const EMPTY_FOLDERS: LibraryFolder[] = []
@@ -89,7 +88,7 @@ export function FilesPage({
   const all = scope === "all"
   const { capabilities, online } = useAppAccess()
   const platform = usePlatform()
-  const isPhone = useMediaQuery("(max-width: 767px)")
+  const isPhone = useMediaQuery("(width < 768px)")
   const { update: updatePrefs } = usePreferences()
   // Fallback local page state for embeddings that don't route the page through the URL (tests).
   const filterKey = JSON.stringify({ ...archiveQueryFilters(filters), folderId, scope })
@@ -100,16 +99,14 @@ export function FilesPage({
     if (onPageChange) onPageChange(value)
     else setPagination({ filterKey, page: value })
   }, [filterKey, onPageChange])
-  const [pageSize, setPageSize] = useState(PAGE_SIZE)
+  const [pageSize, setPageSize] = useState(isPhone ? 6 : PAGE_SIZE)
   const [rerunTarget, setRerunTarget] = useState<ArchiveItem | null>(null)
   const [gridLayout, setGridLayout] = useState<{ columns: number; rowGap: number } | null>(null)
-  const limit = isPhone ? PHONE_BATCH : pageSize
   const folderScope = all ? {} : folderId ? { folder_id: folderId } : { unclassified: true, include_folders: true }
-  const query = { page: isPhone ? 1 : page, page_size: limit, ...folderScope }
+  const query = { page, page_size: pageSize, ...folderScope }
   const { archives, folders: pageFolders = EMPTY_FOLDERS, entries, total, archiveTotal = total, loading, error, indexing, lastReconciledAt, facets,
-    refresh, removeArchive, loadMore, loadingMore, hasMore, sessionKey } = useArchivePage({ ...query, ...archiveQueryFilters(filters) }, isPhone ? "phone-grid" : undefined)
+    refresh, removeArchive } = useArchivePage({ ...query, ...archiveQueryFilters(filters) })
   const [checking, setChecking] = useState(false)
-  const [paginationRangeSize, setPaginationRangeSize] = useState(7)
   const [deleteTarget, setDeleteTarget] = useState<{ title: string; path: string; taskId?: string; taskDelete?: boolean } | null>(null)
   const [retentionTarget, setRetentionTarget] = useState<{ title: string; path: string } | null>(null)
   const [rerunningPath, setRerunningPath] = useState<string | null>(null)
@@ -142,8 +139,7 @@ export function FilesPage({
   const [retryAll, setRetryAll] = useState<{ items: ArchiveItem[]; done: number; running: boolean } | null>(null)
   const [cleanup, setCleanup] = useState<{ count: number; busy: boolean } | null>(null)
   const gridRef = useRef<HTMLDivElement>(null)
-  const sentinelRef = useRef<HTMLDivElement>(null)
-  const hasSavedPosition = useListPosition(sessionKey ?? `grid:${filterKey}`, gridRef, !loading)
+  const hasSavedPosition = useListPosition(`grid:${filterKey}:${page}`, gridRef, !loading)
   const shown = archives
   const shownFolders = pageFolders
   const shownEntries = entries
@@ -156,7 +152,7 @@ export function FilesPage({
   const itemKey = (item: ArchiveItem) => item.content_key || item.path
   const rememberFocus = (archive: ArchiveItem) => {
     const index = visibleEntries.findIndex((entry) => entry.kind === "archive" && entry.id === (archive.archive_id ?? archive.path))
-    rememberLibraryArchive({ ...filters, scope, folder: folderId }, archive, (isPhone ? 0 : (page - 1) * pageSize) + index)
+    rememberLibraryArchive({ ...filters, scope, folder: folderId }, archive, (page - 1) * pageSize + index)
   }
 
   const { tasks: activeTasks } = useActiveTasks()
@@ -172,7 +168,7 @@ export function FilesPage({
   const focus = focusContext?.kind === "archive" ? focusContext : undefined
   useEffect(() => {
     if (loading || restoredFocus.current === filterKey) return
-    if (!isPhone && focus?.index !== undefined) {
+    if (focus?.index !== undefined) {
       const targetPage = Math.min(Math.floor(focus.index / pageSize) + 1, Math.max(1, Math.ceil(total / pageSize)))
       if (targetPage !== page) { setPage(targetPage); return }
     }
@@ -183,9 +179,9 @@ export function FilesPage({
       restoredFocus.current = filterKey
       returnFocusPath = null
       target.focus({ preventScroll: true })
-      if (!isPhone || !hasSavedPosition) target.scrollIntoView({ block: "nearest" })
+      if (!hasSavedPosition) target.scrollIntoView({ block: "nearest" })
     }
-  }, [loading, archives, isPhone, hasSavedPosition, focus, filterKey, page, pageSize, total, setPage])
+  }, [loading, archives, hasSavedPosition, focus, filterKey, page, pageSize, total, setPage])
 
   // A task leaving the active list has finished, failed or been removed: reload the cards.
   const activeIds = activeTasks.map((task) => task.id).sort().join(",")
@@ -224,23 +220,17 @@ export function FilesPage({
   const totalPages = Math.max(1, Math.ceil(total / pageSize))
   const safePage = Math.min(page, totalPages)
   useEffect(() => {
-    if (!loading && !isPhone && page > totalPages) setPage(totalPages)
+    if (!loading && page > totalPages) setPage(totalPages)
     anchorIndex.current = null
-  }, [loading, isPhone, page, totalPages, setPage])
+  }, [loading, page, totalPages, setPage])
 
   useLayoutEffect(() => {
     const grid = gridRef.current
     if (!grid) return
-    if (isPhone) {
-      setGridLayout(null)
-      return
-    }
-
     const updatePageSize = () => {
       const firstCard = grid.firstElementChild
       if (!(firstCard instanceof HTMLElement)) return
 
-      setPaginationRangeSize(window.innerWidth >= 768 ? 7 : 3)
       const info = firstCard.querySelector<HTMLElement>("[data-archive-info]")
       if (!info) return
       const { width, height } = grid.getBoundingClientRect()
@@ -251,31 +241,27 @@ export function FilesPage({
       setPageSize((current) => current === next.pageSize ? current : next.pageSize)
     }
 
+    let frame = 0
+    const scheduleMeasurement = () => {
+      if (frame) return
+      frame = window.requestAnimationFrame(() => {
+        frame = 0
+        updatePageSize()
+      })
+    }
+
     updatePageSize()
-    const observer = new ResizeObserver(updatePageSize)
+    const observer = new ResizeObserver(scheduleMeasurement)
     observer.observe(grid)
-    const firstCard = grid.firstElementChild
-    if (firstCard instanceof HTMLElement) observer.observe(firstCard)
-    const frame = window.requestAnimationFrame(updatePageSize)
-    window.addEventListener("resize", updatePageSize)
+    const firstInfo = grid.firstElementChild?.querySelector("[data-archive-info]")
+    if (firstInfo) observer.observe(firstInfo)
+    window.addEventListener("resize", scheduleMeasurement)
     return () => {
       window.cancelAnimationFrame(frame)
       observer.disconnect()
-      window.removeEventListener("resize", updatePageSize)
+      window.removeEventListener("resize", scheduleMeasurement)
     }
   }, [archives.length, pageFolders.length, total, loading, isPhone])
-
-  // Phones scroll through the whole library instead of paging.
-  useEffect(() => {
-    const sentinel = sentinelRef.current
-    const grid = gridRef.current
-    if (!isPhone || !sentinel || !grid || typeof IntersectionObserver === "undefined") return
-    const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting) && hasMore && !loadingMore && !error) void loadMore()
-    }, { root: grid, rootMargin: "400px" })
-    observer.observe(sentinel)
-    return () => observer.disconnect()
-  }, [isPhone, loading, loadingMore, hasMore, error, loadMore])
 
   // ---------- selection ----------
   const exitSelection = useCallback(() => {
@@ -473,7 +459,7 @@ export function FilesPage({
     }
   }
 
-  const pageItems = getPaginationItems(safePage, totalPages, paginationRangeSize)
+  const pageItems = getPaginationItems(safePage, totalPages, isPhone)
   const filtered = hasActiveFilters(filters)
 
   if (loading && !retentionTarget && shown.length === 0 && pageFolders.length === 0) {
@@ -502,7 +488,7 @@ export function FilesPage({
             const archive = shown.find((item) => item.path === path)
             if (archive) rememberFocus(archive)
           }}
-          className="grid h-full min-h-0 grid-cols-2 content-start items-start gap-3 overflow-x-hidden overflow-y-auto max-md:[overflow-anchor:none] max-md:*:[contain-intrinsic-size:auto_220px] max-md:*:[content-visibility:auto] sm:gap-x-5 sm:gap-y-4 lg:grid-cols-[repeat(auto-fill,minmax(min(260px,100%),1fr))] min-[1972px]:grid-cols-7"
+          className="grid h-full min-h-0 grid-cols-2 content-start items-start gap-[12px] overflow-x-hidden overflow-y-auto max-md:[overflow-anchor:none] max-md:*:[contain-intrinsic-size:auto_220px] max-md:*:[content-visibility:auto] sm:gap-x-[20px] sm:gap-y-[16px] lg:grid-cols-[repeat(auto-fill,minmax(min(260px,100%),1fr))] min-[1972px]:grid-cols-7"
           style={gridLayout ? { gridTemplateColumns: `repeat(${gridLayout.columns}, minmax(0, 1fr))`, rowGap: gridLayout.rowGap } : undefined}
         >
           {visibleEntries.map((entry) => {
@@ -551,15 +537,6 @@ export function FilesPage({
               taskActionBusy={taskActionPath === a.path}
             />
           )})}
-          {isPhone && (
-            <div ref={sentinelRef} className="col-span-full flex min-h-10 items-center justify-center py-2 text-xs text-muted-foreground">
-              {shown.length + shownFolders.length < total
-                ? (loadingMore ? "正在加载…" : `已显示 ${shown.length + shownFolders.length} / ${total}`)
-                : `共 ${total} 项`}
-              {hasMore && <Button size="sm" variant="ghost" disabled={loadingMore} onClick={() => void loadMore()}>加载更多</Button>}
-              {error && <span role="alert">{error}</span>}
-            </div>
-          )}
         </div>
       ) : (
         <EmptyState
@@ -571,8 +548,7 @@ export function FilesPage({
 
       {/* Selection actions replace pagination while selecting */}
       {selectionMode ? (
-        // Same height as the pagination bar, so selecting never changes how many cards fit.
-        <div className="flex h-8 min-w-0 items-center gap-1.5 overflow-x-auto rounded-md bg-primary/5 px-2 text-[13px] ring-1 ring-primary/20" role="toolbar" aria-label="批量操作">
+        <div className="flex min-h-8 min-w-0 flex-wrap items-center gap-1.5 rounded-md bg-primary/5 px-2 text-[13px] ring-1 ring-primary/20 max-md:py-1 max-md:[&_button]:min-h-10" role="toolbar" aria-label="批量操作">
           <span className="shrink-0 font-medium tabular-nums">已选 {selected.size} 项</span>
           <span className="hidden shrink-0 text-xs text-muted-foreground xl:inline">Shift 点选范围 · Ctrl+A 全选本页 · Esc 退出</span>
           <span className="flex-1" />
@@ -583,18 +559,18 @@ export function FilesPage({
           }} />
           <Button size="sm" variant="ghost" className="h-7 shrink-0 px-2.5 text-xs" onClick={() => setSelected((current) => new Set([...current, ...shown.map(itemKey)]))}>全选本页</Button>
           <Button size="sm" variant="ghost" className="h-7 shrink-0 px-2.5 text-xs" onClick={exitSelection}>取消</Button>
-          {!isPhone && totalPages > 1 && <><Button size="sm" variant="ghost" className="h-7 shrink-0 px-2 text-xs" disabled={safePage <= 1} onClick={() => setPage(safePage - 1)}>上一页</Button><span className="shrink-0 text-xs">{safePage} / {totalPages}</span><Button size="sm" variant="ghost" className="h-7 shrink-0 px-2 text-xs" disabled={safePage >= totalPages} onClick={() => setPage(safePage + 1)}>下一页</Button></>}
+          {totalPages > 1 && <><Button size="sm" variant="ghost" className="h-7 shrink-0 px-2 text-xs" disabled={safePage <= 1} onClick={() => setPage(safePage - 1)}>上一页</Button><span className="shrink-0 text-xs">{safePage} / {totalPages}</span><Button size="sm" variant="ghost" className="h-7 shrink-0 px-2 text-xs" disabled={safePage >= totalPages} onClick={() => setPage(safePage + 1)}>下一页</Button></>}
         </div>
       ) : (
-        <div className="relative flex h-8 min-w-0 items-center gap-1">
+        <div className="relative flex min-h-8 min-w-0 flex-wrap items-center gap-1 max-md:[&_button]:min-h-10">
           <span className="w-40 shrink-0 truncate text-xs tabular-nums text-muted-foreground max-md:hidden">
             {filtered && facets?.total ? `筛选后 ${total} / 共 ${facets.total} 项` : `${total} 项`}
           </span>
-          {(isPhone || totalPages <= 1) && <span className="flex-1" />}
+          {totalPages <= 1 && <span className="flex-1" />}
           {platform.isNative && canMove && <Button type="button" size="sm" variant="ghost" className="h-7 shrink-0 px-2 text-xs" onClick={() => setSelectionMode(true)}>选择</Button>}
-          {!isPhone && totalPages > 1 && (
-            <Pagination data-testid="files-pagination" className="h-8 min-w-0 flex-1">
-              <PaginationContent>
+          {totalPages > 1 && (
+            <Pagination data-testid="files-pagination" className="min-h-8 min-w-0 flex-1 max-md:order-last max-md:basis-full">
+              <PaginationContent className="max-md:[&_a]:min-h-9 max-md:[&_a]:min-w-9">
                 <PaginationItem>
                   <PaginationPrevious
                     href="#"
@@ -633,7 +609,7 @@ export function FilesPage({
             </Pagination>
           )}
           {!platform.isNative && (
-            <div className="flex min-w-40 shrink-0 items-center justify-end gap-1 max-md:min-w-0">
+            <div className="flex min-w-40 shrink-0 items-center justify-end gap-1 max-md:ml-auto max-md:min-w-0">
               {filters.statuses.includes("failed") && !filters.duplicates && online && archiveTotal > 0 && (
                 <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-xs" onClick={() => void openRetryAll()}>
                   全部重试…
@@ -744,13 +720,16 @@ export function FilesPage({
   )
 }
 
-function getPaginationItems(currentPage: number, totalPages: number, rangeSize: number): Array<number | "ellipsis"> {
-  if (totalPages <= rangeSize + 2) return Array.from({ length: totalPages }, (_, index) => index + 1)
+function getPaginationItems(currentPage: number, totalPages: number, isPhone: boolean): Array<number | "ellipsis"> {
+  const rangeSize = isPhone ? 3 : 7
+  if (totalPages <= rangeSize + (isPhone ? 0 : 2)) return Array.from({ length: totalPages }, (_, index) => index + 1)
 
   const half = Math.floor(rangeSize / 2)
   let start = Math.max(1, currentPage - half)
   const end = Math.min(totalPages, start + rangeSize - 1)
   start = Math.max(1, end - rangeSize + 1)
+
+  if (isPhone) return Array.from({ length: end - start + 1 }, (_, index) => start + index)
 
   const pages = new Set<number>([1, totalPages])
   for (let page = start; page <= end; page += 1) pages.add(page)

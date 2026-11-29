@@ -1,6 +1,6 @@
 import { HugeiconsIcon } from "@hugeicons/react"
 
-import { libraryHash, navigate, type Route } from "@/lib/router"
+import { navigate, primaryNavigationHash, type Route } from "@/lib/router"
 import { cn } from "@/lib/utils"
 import { PRIMARY_NAV_ITEMS } from "@/components/app-shell/navigation"
 
@@ -16,12 +16,12 @@ export function MobileBottomNav({ activePage }: MobileBottomNavProps) {
       aria-label="主导航"
     >
       {PRIMARY_NAV_ITEMS.map((item) => {
-        const active = activePage === item.page
+        const active = activePage === item.page || (activePage === "result" && item.page === "files")
         return (
           <button
             type="button"
             key={item.page}
-            onClick={() => navigate(item.page === "files" ? libraryHash() : `#/${item.page}`)}
+            onClick={() => navigate(primaryNavigationHash(item.page, activePage))}
             aria-current={active ? "page" : undefined}
             className={cn(
               "mx-auto flex min-h-11 w-full max-w-28 flex-col items-center justify-center gap-0.5 rounded-lg text-[0.6875rem] font-medium transition-colors",

@@ -25,7 +25,7 @@ interface Props {
 
 export function ImageNoteViewer({ descriptions, activeIndex, onImageIndexChange, isProcessing }: Props) {
   const [selectedIdx, setSelectedIdx] = useState(0)
-  const [failedImagePath, setFailedImagePath] = useState<string | null>(null)
+  const [failedImagePaths, setFailedImagePaths] = useState<ReadonlySet<string>>(() => new Set())
   const [lightboxOpen, setLightboxOpen] = useState(false)
 
   const total = descriptions.length
@@ -37,7 +37,7 @@ export function ImageNoteViewer({ descriptions, activeIndex, onImageIndexChange,
     ? controlledIdx
     : Math.max(0, Math.min(total - 1, selectedIdx))
   const current = descriptions[currentIdx]
-  const imgError = Boolean(current?.image_path && failedImagePath === current.image_path)
+  const imgError = Boolean(current?.image_path && failedImagePaths.has(current.image_path))
 
   const setImageIndex = useCallback((nextIndex: number) => {
     const next = Math.max(0, Math.min(total - 1, nextIndex))
@@ -66,18 +66,17 @@ export function ImageNoteViewer({ descriptions, activeIndex, onImageIndexChange,
     )
   }
 
-  const imgUrl = current ? imageSource(current.image_path) : null
+  const imgUrl = current?.image_path ? imageSource(current.image_path) : null
   const lightboxImages: LightboxImage[] = descriptions
-    .filter((item) => item.image_path)
     .map((item) => ({
-      src: imageSource(item.image_path),
+      src: item.image_path ? imageSource(item.image_path) : "",
       alt: `图片 ${item.index + 1}`,
     }))
 
   return (
     <div className="flex h-full flex-col">
       {/* Image display */}
-      <div className="relative flex-1 min-h-0 flex items-center justify-center bg-muted/30 overflow-hidden">
+      <div className="relative flex min-h-36 flex-1 items-center justify-center overflow-hidden rounded-lg bg-muted/30 max-md:aspect-video">
         {imgUrl && !imgError ? (
           <button
             type="button"
@@ -89,11 +88,14 @@ export function ImageNoteViewer({ descriptions, activeIndex, onImageIndexChange,
               src={imgUrl}
               alt={`图片 ${currentIdx + 1}`}
               className="max-h-full max-w-full object-contain"
-              onError={() => setFailedImagePath(current.image_path)}
+              onError={() => setFailedImagePaths((paths) => new Set(paths).add(current.image_path))}
             />
           </button>
         ) : (
-          <div className="text-muted-foreground text-sm">图片加载失败</div>
+          <div role="status" className="px-4 py-6 text-center text-sm text-muted-foreground">
+            <p className="font-medium text-foreground">图片加载失败</p>
+            <p className="mt-1">图片文件可能已移动，或暂时无法读取。</p>
+          </div>
         )}
       </div>
 
@@ -103,6 +105,9 @@ export function ImageNoteViewer({ descriptions, activeIndex, onImageIndexChange,
           <Button
             variant="ghost"
             size="sm"
+            className="min-h-11 min-w-11"
+            aria-label="上一张"
+            title="上一张"
             onClick={() => go(-1)}
             disabled={currentIdx === 0}
           >
@@ -114,6 +119,9 @@ export function ImageNoteViewer({ descriptions, activeIndex, onImageIndexChange,
           <Button
             variant="ghost"
             size="sm"
+            className="min-h-11 min-w-11"
+            aria-label="下一张"
+            title="下一张"
             onClick={() => go(1)}
             disabled={currentIdx === total - 1}
           >

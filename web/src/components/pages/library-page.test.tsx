@@ -101,7 +101,7 @@ function RoutedLibrary() {
 
 function viewport(width: number) {
   vi.stubGlobal("matchMedia", vi.fn((query: string) => ({
-    matches: width <= Number(query.match(/max-width:\s*(\d+)px/)?.[1] ?? 0),
+    matches: width < Number(query.match(/width < (\d+)px/)?.[1] ?? 0) || width <= Number(query.match(/max-width:\s*(\d+)px/)?.[1] ?? 0),
     media: query,
     addEventListener: vi.fn(),
     removeEventListener: vi.fn(),
@@ -253,6 +253,17 @@ describe("library view navigation", () => {
     expect(mocks.loadMore).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByRole("button", { name: "加载更多" }))
     expect(mocks.loadMore).toHaveBeenCalledTimes(2)
+  })
+
+  it("shows three numbered pages on phones and updates the active page", () => {
+    viewport(390)
+    mocks.totalOverride = 30
+    openLibrary("#/files?scope=all")
+
+    expect(screen.getAllByRole("link", { name: /第 \d+ 页/ }).map((link) => link.textContent)).toEqual(["1", "2", "3"])
+    fireEvent.click(screen.getByRole("link", { name: "第 2 页" }))
+    expect(screen.getByRole("link", { name: "第 2 页" }).getAttribute("aria-current")).toBe("page")
+    expect(parseHash(window.location.hash).params.page).toBe("2")
   })
 
   it("restores the split list position and expanded folders after remount", () => {

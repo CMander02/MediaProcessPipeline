@@ -1,6 +1,6 @@
 import { HugeiconsIcon } from "@hugeicons/react"
 
-import { libraryHash, navigate, type Route } from "@/lib/router"
+import { navigate, primaryNavigationHash, type Route } from "@/lib/router"
 import { AppMenu } from "@/components/app-shell/app-menu"
 import { PRIMARY_NAV_ITEMS, titleBarButtonClass } from "@/components/app-shell/navigation"
 
@@ -16,12 +16,12 @@ export function DesktopHeader({ activePage }: DesktopHeaderProps) {
 
       <nav className="flex items-center gap-0.5" aria-label="主导航">
         {PRIMARY_NAV_ITEMS.map((item) => {
-          const active = activePage === item.page
+          const active = activePage === item.page || (activePage === "result" && item.page === "files")
           return (
             <button
               type="button"
               key={item.page}
-              onClick={() => navigate(item.page === "files" ? libraryHash() : `#/${item.page}`)}
+              onClick={() => navigate(primaryNavigationHash(item.page, activePage))}
               aria-current={active ? "page" : undefined}
               className={titleBarButtonClass(active)}
             >

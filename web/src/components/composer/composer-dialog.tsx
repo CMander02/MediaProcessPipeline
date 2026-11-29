@@ -34,7 +34,7 @@ export function ComposerDialog() {
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) closeComposer() }}>
       <DialogContent
-        className="flex max-h-[92dvh] min-w-0 flex-col gap-4 overflow-hidden p-5 text-base sm:max-w-4xl sm:p-6"
+        className="flex max-h-[calc(100dvh-1rem)] min-w-0 flex-col gap-3 overflow-hidden p-3 text-base sm:max-w-4xl sm:p-5"
         // Keep a half-written list when clicking outside by accident; Esc and 取消 still close it.
         onInteractOutside={(event) => event.preventDefault()}
       >

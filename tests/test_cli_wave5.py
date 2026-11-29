@@ -649,6 +649,7 @@ def test_sync_push_endpoint_flushes_archives_and_library_and_reuploads_explicitl
     workspace,
     monkeypatch,
 ):
+    workspace.network_proxy = "direct"
     workspace.remote_server_url = "https://coordinator.example"
     first, first_dir = make_task(workspace, name="first")
     second, _ = make_task(workspace, name="second")

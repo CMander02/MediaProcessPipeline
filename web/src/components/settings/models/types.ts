@@ -32,7 +32,8 @@ export interface PurposeBindingDef {
 
 export interface RegistrySettingsProps extends SharedSettingsProps {
   visibleLlmProvider: string
-  updateSettings: UpdateSettings
+  updateSettings: (change: (settings: Settings) => Record<string, unknown>) => Promise<boolean>
+  preferredProviderId?: string
 }
 
 export interface LocalModelSettingsProps extends SharedSettingsProps {
@@ -48,6 +49,7 @@ export interface ModelListItem {
   badge: string
   icon?: ReactNode
   status?: string
+  disabled?: boolean
   searchText?: string
 }
 

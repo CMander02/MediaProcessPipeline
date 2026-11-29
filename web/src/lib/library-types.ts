@@ -63,3 +63,12 @@ export interface ImportDestination {
   move_existing?: boolean
   collection_folders?: Array<{ source: string; create_folder: boolean }>
 }
+
+export function libraryFolderOptionLabel(folder: LibraryFolder, folders: readonly LibraryFolder[]): string {
+  const duplicates = folders.filter((candidate) => candidate.name === folder.name)
+  if (duplicates.length < 2) return folder.name
+  const kind = folder.collection ? "合集" : "文件夹"
+  const matching = duplicates.filter((candidate) => Boolean(candidate.collection) === Boolean(folder.collection) && candidate.count === folder.count)
+  const ordinal = matching.length > 1 ? ` · ${matching.findIndex((candidate) => candidate.id === folder.id) + 1}` : ""
+  return `${folder.name}（${kind} · ${folder.count} 项${ordinal}）`
+}

@@ -408,6 +408,24 @@ def _diagnostic(stderr: str, stdout: str = "") -> str:
     return selected[:600]
 
 
+def _qoder_command(executable: Path) -> list[str]:
+    if os.name != "nt" or executable.suffix.lower() not in {".cmd", ".bat", ".ps1"}:
+        return [str(executable)]
+
+    # Windows can run batch files through cmd.exe even without shell=True.
+    # Invoke the npm bundle directly so model names and file paths stay argv values.
+    npm = executable.parent
+    bundle = npm / "node_modules" / "@qodercn-ai" / "qoderclicn" / "bundle" / "qoderclicn.js"
+    if executable.name.lower() not in {"qodercn.cmd", "qoderclicn.cmd"} or not bundle.is_file():
+        raise CodingPlanCLIError("请将 QoderCN CLI 路径设为原生 .exe 或 npm 安装的 .cmd 入口。")
+
+    adjacent_node = npm / "node.exe"
+    node = str(adjacent_node) if adjacent_node.is_file() else shutil.which("node.exe")
+    if not node:
+        raise CodingPlanCLIError("未找到 node.exe，无法启动 npm 安装的 QoderCN CLI。")
+    return [str(Path(node).resolve()), str(bundle.resolve())]
+
+
 def _qoder_subprocess_env() -> dict[str, str]:
     env = _subprocess_env()
     for key in (
@@ -645,7 +663,7 @@ async def coding_plan_status(
             models = [model["id"] for model in _kimi_model_catalog()]
         elif normalized == QODER_PROVIDER_TYPE:
             code, stdout, stderr = await _run_cli(
-                [str(executable), "--list-models", "--output-format", "json"],
+                [*_qoder_command(executable), "--list-models", "--output-format", "json"],
                 cwd=Path(tempfile.gettempdir()),
                 timeout_sec=timeout_sec,
             )
@@ -997,7 +1015,7 @@ async def _call_qoder(
         staged_images = _stage_image_paths(image_paths, cwd)
         _stage_request_file(prompt, staged_images, cwd)
         command = [
-            str(executable),
+            *_qoder_command(executable),
             "--print",
             "--output-format",
             "text",

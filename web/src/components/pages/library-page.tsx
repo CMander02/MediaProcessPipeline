@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNod
 import { HugeiconsIcon } from "@hugeicons/react"
 import { ArrowDown01Icon, ArrowLeft01Icon, ArrowRight01Icon, FolderOpenIcon, MoreHorizontalIcon } from "@hugeicons/core-free-icons"
 import { FilesPage } from "./files-page"
+import { LIBRARY_LIST_QUERY } from "@/components/app-shell/navigation"
 import { useArchivePage } from "@/hooks/use-archive-page"
 import { useListPosition } from "@/hooks/use-view-position"
 import { archiveCacheScope } from "@/lib/archive-cache-scope"
@@ -194,7 +195,7 @@ function FilesSplitView({ filters, onOpen }: { filters: LibraryFilters; onOpen: 
   }, [positionKey, expanded])
   const [lastFolder, setLastFolder] = useState(library.folder)
   const [autoSelect, setAutoSelect] = useState(true)
-  const narrow = useMediaQuery("(max-width: 1099px)")
+  const narrow = useMediaQuery(LIBRARY_LIST_QUERY)
   if (lastFolder !== library.folder) {
     setLastFolder(library.folder)
     if (library.folder) setExpanded(new Set([...expanded, library.folder]))
@@ -214,6 +215,7 @@ function FilesSplitView({ filters, onOpen }: { filters: LibraryFilters; onOpen: 
       const index = active < 0 ? (direction > 0 ? 0 : items.length - 1) : Math.max(0, Math.min(items.length - 1, active + direction))
       const next = items[index]
       event.preventDefault()
+      next.focus({ preventScroll: true })
       next.click()
       next.scrollIntoView({ block: "nearest" })
     }
@@ -262,7 +264,7 @@ function FilesSplitView({ filters, onOpen }: { filters: LibraryFilters; onOpen: 
 function SplitViewResult({ contentKey }: { contentKey?: string }) {
   const route = useRoute()
   const platform = usePlatform()
-  const narrow = useMediaQuery("(max-width: 1099px)")
+  const narrow = useMediaQuery(LIBRARY_LIST_QUERY)
   const [resolved, setResolved] = useState<{ key: string; archive: ArchiveItem | null; taskId: string | null; error?: string } | null>(null)
   useEffect(() => {
     if (!contentKey) return

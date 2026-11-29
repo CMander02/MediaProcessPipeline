@@ -1,3 +1,4 @@
+import { SelectSettingRow } from "./models/controls"
 import { useCallback, useEffect, useState } from "react"
 import { api, type ExecutionNodesResponse } from "@/lib/api"
 import type { RuntimeSettings } from "@/lib/settings-schema"
@@ -93,7 +94,7 @@ export function MultiDeviceSettings({ settings, updateSetting, saving, saved, mo
 
   return <div className="space-y-4">
     {!mobile && <Card>
-      <CardHeader><CardTitle className="text-base">远程服务器与本机节点</CardTitle></CardHeader>
+      <CardHeader><CardTitle role="heading" aria-level={3} className="text-base">远程服务器与本机节点</CardTitle></CardHeader>
       <CardContent className="space-y-4">
         <SettingRow {...fieldProps} label="服务器地址" settingKey="remote_server_url" value={settings.remote_server_url ?? ""} placeholder="https://mpp.example.com" />
         <SettingRow {...fieldProps} label="服务器 Token" settingKey="remote_api_token" value={settings.remote_api_token ?? ""} masked />
@@ -111,30 +112,30 @@ export function MultiDeviceSettings({ settings, updateSetting, saving, saved, mo
       </CardContent>
     </Card>}
     <Card>
-      <CardHeader><CardTitle className="text-base">服务器任务路由</CardTitle></CardHeader>
+      <CardHeader><CardTitle role="heading" aria-level={3} className="text-base">服务器任务路由</CardTitle></CardHeader>
       <CardContent className="space-y-4">
         {toggle("remote_execution_enabled", "允许远程节点执行任务", Boolean(settings.remote_execution_enabled))}
-        <div className="flex flex-wrap items-center gap-3 text-sm">
-          <Label htmlFor="multi-device-preferred-worker">默认优先节点</Label>
-          <select id="multi-device-preferred-worker" className="h-9 max-w-full rounded-md border bg-background px-2" value={preferred} disabled={saving.remote_preferred_worker_id} onChange={(event) => void updateSetting("remote_preferred_worker_id", event.target.value)}>
-            <option value="">任意空闲节点</option>
-            <option value="local">服务器本机</option>
-            {preferred && preferred !== "local" && !nodes.some((node) => node.node_id === preferred) && <option value={preferred}>{preferred}（未注册）</option>}
-            {nodes.filter((node) => node.node_id !== "local").map((node) => <option key={node.node_id} value={node.node_id}>{node.display_name || node.node_id}{node.online ? "" : "（离线）"}</option>)}
-          </select>
-        </div>
-        <div className="flex flex-wrap items-center gap-3 text-sm">
-          <Label htmlFor="multi-device-offline-policy">目标节点离线时</Label>
-          <select id="multi-device-offline-policy" className="h-9 max-w-full rounded-md border bg-background px-2" value={settings.remote_execution_offline_policy ?? "fallback_server"} disabled={saving.remote_execution_offline_policy} onChange={(event) => void updateSetting("remote_execution_offline_policy", event.target.value)}>
-            <option value="fallback_server">超时后由服务器执行</option>
-            <option value="wait">持续等待目标节点</option>
-            <option value="fallback_any_online">超时后由其他在线节点执行</option>
-          </select>
-        </div>
+        <SelectSettingRow label="默认优先节点" value={preferred} disabled={saving.remote_preferred_worker_id}
+          onChange={(value) => updateSetting("remote_preferred_worker_id", value)}>
+          <option value="">任意空闲节点</option>
+          <option value="local">服务器本机</option>
+          {preferred && preferred !== "local" && !nodes.some((node) => node.node_id === preferred) && (
+            <option value={preferred}>{preferred}（未注册）</option>
+          )}
+          {nodes.filter((node) => node.node_id !== "local").map((node) => (
+            <option key={node.node_id} value={node.node_id}>{node.display_name || node.node_id}{node.online ? "" : "（离线）"}</option>
+          ))}
+        </SelectSettingRow>
+        <SelectSettingRow label="目标节点离线时" value={settings.remote_execution_offline_policy ?? "fallback_server"}
+          disabled={saving.remote_execution_offline_policy} onChange={(value) => updateSetting("remote_execution_offline_policy", value)}>
+          <option value="fallback_server">超时后由服务器执行</option>
+          <option value="wait">持续等待目标节点</option>
+          <option value="fallback_any_online">超时后由其他在线节点执行</option>
+        </SelectSettingRow>
       </CardContent>
     </Card>
     <Card>
-      <CardHeader className="flex-row items-center justify-between gap-2"><CardTitle className="text-base">算力节点</CardTitle><Button variant="ghost" size="sm" onClick={() => void loadNodes()}>刷新节点</Button></CardHeader>
+      <CardHeader className="flex-row items-center justify-between gap-2"><CardTitle role="heading" aria-level={3} className="text-base">算力节点</CardTitle><Button variant="ghost" size="sm" onClick={() => void loadNodes()}>刷新节点</Button></CardHeader>
       <CardContent>
         {nodeError && <p role="alert" className="text-sm text-destructive">{nodeError}</p>}
         {!registry && !nodeError && <p className="text-sm text-muted-foreground">读取节点中…</p>}

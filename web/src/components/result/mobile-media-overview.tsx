@@ -41,10 +41,11 @@ export function MobileMediaOverview({ view, actions }: { view: ReturnType<typeof
       {expanded && description && <p className="whitespace-pre-wrap break-words text-sm leading-7 text-muted-foreground">{description}</p>}
       {taskError && <p role="alert" className="break-words text-sm text-destructive">{taskError}</p>}
     </section>
-    {summary && <details className="border-y">
-      <summary className="cursor-pointer px-4 py-3 text-sm font-medium">内容摘要</summary>
+    {summary && <section aria-labelledby="mobile-summary-title" className="border-y">
+      <h2 id="mobile-summary-title" className="px-4 pt-3 text-sm font-medium">内容摘要</h2>
       <SummaryTab content={summary} scrollable={false} />
-    </details>}
+    </section>}
+    {!summary && view.generatedContentLoading && <p role="status" className="px-4 py-3 text-sm text-muted-foreground">正在加载摘要…</p>}
     <MobileMediaQueue current={archive} />
   </>
 }

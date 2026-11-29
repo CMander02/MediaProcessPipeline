@@ -37,6 +37,7 @@ export interface ArchiveCoverFallbackProps {
   uploader?: string | null
   sourceUrl?: string | null
   hintText?: string | null
+  hideHint?: boolean
   mediaLabel: string
   isVideo?: boolean
   isImageNote?: boolean
@@ -51,6 +52,7 @@ export function ArchiveCoverFallback({
   uploader,
   sourceUrl,
   hintText,
+  hideHint = false,
   mediaLabel,
   isVideo = false,
   isImageNote = false,
@@ -128,7 +130,7 @@ export function ArchiveCoverFallback({
       </div>
 
       <div className="min-w-0 min-h-3.5">
-        {cleanedHint ? (
+        {cleanedHint && !hideHint ? (
           <p className="truncate pr-12 text-[11px] leading-tight text-foreground/70">
             {cleanedHint}
           </p>

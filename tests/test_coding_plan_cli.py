@@ -406,6 +406,43 @@ async def test_kimi_call_stages_long_prompt_in_file(monkeypatch, tmp_path):
     assert not staging_dir.exists()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows npm shim")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shim_name", ["qodercn.cmd", "qoderclicn.cmd"])
+async def test_qoder_npm_shim_lists_models_and_passes_model_as_one_argument(tmp_path, shim_name):
+    if not coding_plan_cli.shutil.which("node.exe"):
+        pytest.skip("Node.js is required to exercise the npm installation")
+
+    npm = tmp_path / "npm install"
+    bundle = npm / "node_modules" / "@qodercn-ai" / "qoderclicn" / "bundle" / "qoderclicn.js"
+    bundle.parent.mkdir(parents=True)
+    bundle.write_text(
+        """
+const args = process.argv.slice(2);
+if (args.includes("--list-models")) {
+    console.log(JSON.stringify({models: [{id: "demo"}]}));
+} else {
+    process.stdin.resume();
+    process.stdin.on("end", () => console.log(args[args.indexOf("--model") + 1]));
+}
+""",
+        encoding="utf-8",
+    )
+    wrapper = npm / shim_name
+    wrapper.write_text("@echo off\nexit /b 1\n", encoding="ascii")
+
+    status = await coding_plan_cli.coding_plan_status("qoder_oauth", cli_path=str(wrapper))
+    assert status["authenticated"]
+    assert status["models"] == ["demo"]
+    model = 'demo & testing "literal"'
+    assert await coding_plan_cli.call_coding_plan_cli(
+        "qoder_oauth",
+        cli_path=str(wrapper),
+        model=model,
+        prompt="Reply with one word.",
+    ) == model
+
+
 @pytest.mark.asyncio
 async def test_qoder_status_reads_models_and_nested_current_model(monkeypatch, tmp_path):
     executable = tmp_path / "qoder.exe"

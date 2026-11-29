@@ -1,6 +1,10 @@
 import type { ProviderConfig, ProviderModelRecord, ServiceModelType } from "@/lib/settings-schema"
 import { SERVICE_MODEL_TYPES, getEndpointPathForModelType } from "@/lib/settings-model-registry"
 import { Button } from "@/components/ui/button"
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
+} from "@/components/ui/alert-dialog"
 import { Switch } from "@/components/ui/switch"
 import { OptionSelect } from "../setting-controls"
 import { HugeiconsIcon } from "@hugeicons/react"
@@ -47,10 +51,10 @@ export function ProviderModelItem({
           aria-label={`启用 ${name}`}
         />
         <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-medium text-foreground">{name}</p>
+          <p className="truncate text-sm font-medium text-foreground" title={name}>{name}</p>
           {name !== model.model_id && <p className="truncate font-mono text-xs text-muted-foreground">{model.model_id}</p>}
         </div>
-        <div className="flex shrink-0 flex-wrap justify-end gap-1">
+        <div className="flex min-w-0 max-w-[40%] flex-wrap justify-end gap-1">
           <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
             {SERVICE_MODEL_TYPES.find((type) => type.value === modelType)?.label ?? modelType}
           </span>
@@ -76,6 +80,7 @@ export function ProviderModelItem({
           <div className="grid gap-3 xl:grid-cols-2">
             <ProviderFormRow label="模型 ID">
               <ProviderTextInput
+                ariaLabel="模型 ID"
                 fieldKey={`${provider.id}-${model.model_id}-model-id`}
                 value={model.model_id}
                 onCommit={(value) => onUpdateModel(provider.id, model.model_id, {
@@ -86,6 +91,7 @@ export function ProviderModelItem({
             </ProviderFormRow>
             <ProviderFormRow label="显示名">
               <ProviderTextInput
+                ariaLabel="模型显示名"
                 fieldKey={`${provider.id}-${model.model_id}-display-name`}
                 value={model.display_name || model.model_id}
                 onCommit={(value) => onUpdateModel(provider.id, model.model_id, { display_name: value })}
@@ -112,6 +118,7 @@ export function ProviderModelItem({
             </ProviderFormRow>
             <ProviderFormRow label="接口路径">
               <ProviderTextInput
+                ariaLabel="接口路径"
                 fieldKey={`${provider.id}-${model.model_id}-endpoint`}
                 value={model.endpoint_path || getEndpointPathForModelType(modelType)}
                 onCommit={(value) => onUpdateModel(provider.id, model.model_id, { endpoint_path: value })}
@@ -119,6 +126,7 @@ export function ProviderModelItem({
             </ProviderFormRow>
             <ProviderFormRow label="能力标签">
               <ProviderTextInput
+                ariaLabel="能力标签"
                 fieldKey={`${provider.id}-${model.model_id}-capabilities`}
                 value={getModelCapabilities(model).join(",")}
                 onCommit={(value) => onUpdateModel(provider.id, model.model_id, {
@@ -128,6 +136,7 @@ export function ProviderModelItem({
             </ProviderFormRow>
             <ProviderFormRow label="默认参数">
               <ProviderTextInput
+                ariaLabel="默认参数"
                 fieldKey={`${provider.id}-${model.model_id}-params`}
                 value={JSON.stringify(model.default_params ?? {})}
                 onCommit={(value) => onUpdateModel(provider.id, model.model_id, {
@@ -138,16 +147,25 @@ export function ProviderModelItem({
             </ProviderFormRow>
           </div>
           <div className="flex justify-end">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => onRemoveModel(provider.id, model.model_id)}
-              className="h-8 gap-1.5 text-destructive hover:text-destructive"
-            >
-              <HugeiconsIcon icon={Delete01Icon} className="size-3.5" />
-              删除这个模型
-            </Button>
+            <AlertDialog>
+              <AlertDialogTrigger asChild>
+                <Button type="button" variant="ghost" size="sm"
+                  className="min-h-9 gap-1.5 text-destructive hover:text-destructive">
+                  <HugeiconsIcon icon={Delete01Icon} className="size-3.5" />
+                  删除这个模型
+                </Button>
+              </AlertDialogTrigger>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>删除「{name}」？</AlertDialogTitle>
+                  <AlertDialogDescription>模型会从服务商配置中移除。绑定此模型的步骤需要重新选择。</AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel className="min-h-9">取消</AlertDialogCancel>
+                  <AlertDialogAction className="min-h-9" variant="destructive" onClick={() => onRemoveModel(provider.id, model.model_id)}>删除</AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
           </div>
         </div>
       )}

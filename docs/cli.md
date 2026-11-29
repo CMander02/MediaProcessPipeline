@@ -316,9 +316,34 @@ mpp device set all|uvr|asr|diarization|aligner|moss|llm auto|gpu|cpu|cuda|mps|me
 mpp system status
 mpp update check [--force]
 mpp update download [--asset NAME]
+mpp --local update auto-download [--force | --daily]
+mpp update schedule --enable
+mpp update schedule --status
+mpp update schedule --disable
 ```
 
-`device list` 显示 daemon 硬件和各阶段的设备配置。`system status` 显示显存、已加载模型、队列、磁盘、运行时长和最近失败。`update download` 在 daemon 上下载并校验安装包，并输出文件路径、SHA-256 和安装说明。
+`device list` 显示 daemon 硬件和各阶段的设备配置。`system status` 显示显存、已加载模型、队列、磁盘、运行时长和最近失败。`update check` 和 `update download` 默认请求 daemon。本机 daemon 停止后，命令使用本机设置直连 GitHub。远程连接失败时返回错误。`update download` 输出安装包路径、SHA-256 和安装说明。
+
+### 每日下载更新
+
+`mpp --local update auto-download` 使用运行时设置中的 `update_repo` 检查 GitHub Release。发现新版本时，命令下载本机推荐安装包，按 Release 的 `SHA256SUMS.txt` 校验，然后将安装包保存在资料库临时目录的 `updates/<版本>/` 中。安装由用户启动。已有安装包通过 SHA-256 校验时复用文件。每次成功运行后，未来 24 小时内的普通调用直接跳过。使用 `--force` 立即检查。系统计划任务使用 `--daily`，按本地日期去重。使用全局 `--json` 读取机器可读结果。
+
+| 平台 | 每日计划 | 推荐安装包 |
+| --- | --- | --- |
+| Windows | Task Scheduler 每天 04:00 运行 `MPP-GitHub-DailyUpdate`。使用 `pythonw.exe`。用户已登录且错过触发时，Task Scheduler 在系统可用后补跑。最近一次输出写入更新临时目录的 `daily-update.log`。 | `MPP-Desktop-<版本>-Setup.exe`，缺失时使用 Windows x64 便携包 |
+| macOS | 当前用户的 LaunchAgent 每天 04:00 运行。模板位于 `deploy/launchd/`。 | Apple Silicon 使用 `MPP-Desktop-<版本>-mac-arm64.dmg` |
+| Linux | 用户级 systemd timer 每天 00:00 运行，支持补跑。系统级模板位于 `deploy/systemd/`，与当前部署的 `mpp` 服务用户配套使用。 | `MPP-server-bundle-<版本>.tar.gz` |
+| Android | Obtainium 每 24 小时检查一次。后台安装权限和 APK 校验方式见 Android 文档。 | `MPP-android.apk` |
+
+在 Windows、macOS 或使用 systemd 的 Linux 上，执行 `mpp update schedule --enable` 注册当前用户的定时任务。使用 `--status` 查询，或使用 `--disable` 卸载。在 macOS 上从已登录的桌面会话注册。在 Linux 上，如需在用户退出会话后继续执行，使用系统级模板或为用户启用 systemd linger。
+
+未使用 systemd 的 Linux 可用运行 MPP 的用户执行 `crontab -e`，添加以下单行规则。将路径改为实际安装目录。
+
+```cron
+0 0 * * * cd /opt/MediaProcessPipeline/backend && /opt/MediaProcessPipeline/.venv/bin/python -m app.cli --server http://localhost:18000 --no-input --json update auto-download --daily
+```
+
+[Android 每日更新配置](android-capacitor.md#每日检查-apk-更新)
 
 ## 输出与退出码
 

@@ -1,6 +1,6 @@
 /** @vitest-environment jsdom */
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import "@testing-library/jest-dom/vitest"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
@@ -9,11 +9,12 @@ import { buildProviderModelOptions } from "./settings/models/registry-utils"
 import { api, type Settings } from "@/lib/api"
 import { navigate } from "@/lib/router"
 
-vi.mock("@/hooks/use-app-access-context", () => ({
+vi.mock("@/hooks/use-app-access-context", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/hooks/use-app-access-context")>(),
   useAppAccess: () => ({ online: true, authExpired: false }),
 }))
 
-const { mockSettings } = vi.hoisted(() => ({
+const { mockSettings } = vi.hoisted((): { mockSettings: Settings } => ({
   mockSettings: {
     llm_provider: "deepseek",
     asr_provider: "sherpa_onnx",
@@ -30,6 +31,14 @@ const { mockSettings } = vi.hoisted(() => ({
     qwen3_aligner_model_path: "",
     llama_cpp_binary_path: "",
     local_llm_model_path: "",
+    local_llm_engine: "transformers",
+    local_llm_name: "Local LLM",
+    local_llm_mmproj_path: "",
+    local_llm_thinking: false,
+    local_llm_timeout_sec: 300,
+    local_llm_keepalive_sec: 600,
+    local_llm_concurrency: 1,
+    llm_polish_concurrency: 4,
     local_llm_n_gpu_layers: -1,
     local_llm_n_ctx: 16384,
     local_llm_n_batch: 512,
@@ -116,6 +125,12 @@ const { mockSettings } = vi.hoisted(() => ({
     uvr_model_dir: "",
     uvr_model: "UVR-MDX-NET-Inst_HQ_3",
     uvr_mdx_inst_hq3_path: "",
+    uvr_hp_uvr_path: "",
+    uvr_denoise_lite_path: "",
+    uvr_kim_vocal_2_path: "",
+    uvr_deecho_dereverb_path: "",
+    uvr_htdemucs_path: "",
+    uvr_chunk_duration_sec: 300,
     uvr_device: "cuda",
     moss_cpp_binary_path: "",
     moss_cpp_model_path: "",
@@ -129,6 +144,7 @@ const { mockSettings } = vi.hoisted(() => ({
 }))
 
 vi.mock("@/lib/api", () => ({
+  getApiClientConfig: () => ({ baseUrl: "" }),
   getApiToken: vi.fn(() => ""),
   persistApiToken: vi.fn(),
   api: {
@@ -542,7 +558,7 @@ describe("SettingsPanel", () => {
       "推理模式",
       "知识库索引",
     ])
-    expect(screen.getByText("模型用途")).toBeInTheDocument()
+    expect(screen.getByRole("heading", { name: "各步骤的模型" })).toBeInTheDocument()
     expect(screen.getByText("字幕简单润色")).toBeInTheDocument()
     expect(screen.getByText("ASR")).toBeInTheDocument()
     expect(screen.getAllByRole("combobox").length).toBeGreaterThanOrEqual(8)
@@ -573,11 +589,15 @@ describe("SettingsPanel", () => {
 
     expect(screen.getByRole("heading", { name: "本地大模型" })).toBeInTheDocument()
     expect(screen.getByLabelText("推理引擎")).toHaveTextContent("Transformers · Hugging Face")
-    expect(screen.getByRole("region", { name: "知识库索引" })).toBeInTheDocument()
+    const knowledge = within(screen.getByRole("region", { name: "知识库索引" }))
+    expect(knowledge.getByText("独立嵌入 API 覆盖配置")).toBeInTheDocument()
+    fireEvent.click(knowledge.getByText("独立嵌入 API 覆盖配置"))
+    expect(knowledge.getByRole("textbox", { name: "API 地址" })).toBeEnabled()
+    expect(knowledge.getByRole("textbox", { name: "向量维度" })).toHaveValue("1024")
 
     fireEvent.click(await screen.findByRole("button", { name: "模型服务商" }))
 
-    const providerSearch = await screen.findByPlaceholderText("搜索服务商…")
+    const providerSearch = await screen.findByPlaceholderText("筛选服务商…")
     const providerList = providerSearch.closest("aside")
     expect(providerList).not.toBeNull()
     expect(within(providerList as HTMLElement).getByRole("button", { name: /DeepSeek/ })).toBeInTheDocument()
@@ -654,10 +674,84 @@ describe("SettingsPanel", () => {
     expect(screen.getByText(/支持字幕分块并发/)).toBeInTheDocument()
   })
 
+  it("reports model saves and confirms deletion before patching", async () => {
+    render(<SettingsPanel />)
+    fireEvent.click(await screen.findByRole("button", { name: "模型服务商" }))
+    const list = screen.getByRole("searchbox", { name: "筛选服务商" }).closest("aside")
+    if (!list) throw new Error("Missing provider list")
+    fireEvent.click(within(list).getByRole("button", { name: /SiliconFlow/ }))
+    fireEvent.click(screen.getByRole("button", { name: "编辑 BAAI/bge-m3" }))
+    const displayName = within(screen.getByRole("region", { name: "模型" })).getByRole("textbox", { name: "模型显示名" })
+    let finishSave: (() => void) | undefined
+    vi.mocked(api.settings.patch).mockImplementationOnce(async (updates) => {
+      await new Promise<void>((resolve) => { finishSave = resolve })
+      return { ...mockSettings, ...updates }
+    })
+    fireEvent.change(displayName, { target: { value: "Embedding for tests" } })
+    fireEvent.blur(displayName)
+    expect(await screen.findByText("保存中…")).toHaveAttribute("role", "status")
+    await act(async () => { finishSave?.() })
+    expect(await screen.findByText("已保存")).toHaveAttribute("role", "status")
+
+    vi.mocked(api.settings.patch).mockClear()
+    fireEvent.click(screen.getByRole("button", { name: "删除这个模型" }))
+    const dialog = await screen.findByRole("alertdialog", { name: "删除「Embedding for tests」？" })
+    expect(api.settings.patch).not.toHaveBeenCalled()
+    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }))
+    expect(screen.getByRole("button", { name: "编辑 Embedding for tests" })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "删除这个模型" }))
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "删除" }))
+    await waitFor(() => expect(screen.queryByRole("button", { name: "编辑 Embedding for tests" })).not.toBeInTheDocument())
+    expect(api.settings.patch).toHaveBeenCalledOnce()
+  })
+
+  it("preserves a second provider edit while the previous write is in flight", async () => {
+    vi.mocked(api.settings.patch).mockClear()
+    render(<SettingsPanel />)
+    fireEvent.click(await screen.findByRole("button", { name: "模型服务商" }))
+    const list = screen.getByRole("searchbox", { name: "筛选服务商" }).closest("aside")
+    if (!list) throw new Error("Missing provider list")
+    fireEvent.click(within(list).getByRole("button", { name: /Codex OAuth/ }))
+    let finishSave: (() => void) | undefined
+    vi.mocked(api.settings.patch).mockImplementationOnce(async (updates) => {
+      await new Promise<void>((resolve) => { finishSave = resolve })
+      return { ...mockSettings, ...updates }
+    })
+    const name = screen.getByRole("textbox", { name: "服务商名称" })
+    const cli = screen.getByRole("textbox", { name: "CLI 路径" })
+    fireEvent.change(name, { target: { value: "Codex for tests" } })
+    fireEvent.blur(name)
+    await screen.findByText("保存中…")
+    fireEvent.change(cli, { target: { value: "D:/Tools/codex.exe" } })
+    fireEvent.blur(cli)
+    expect(api.settings.patch).toHaveBeenCalledTimes(1)
+    await act(async () => { finishSave?.() })
+    await waitFor(() => expect(api.settings.patch).toHaveBeenLastCalledWith({
+      providers: expect.arrayContaining([expect.objectContaining({
+        id: "codex-oauth", name: "Codex for tests", cli_path: "D:/Tools/codex.exe",
+      })]),
+    }))
+  })
+
+  it("shows the configured embedding provider and opens the matching provider", async () => {
+    vi.mocked(api.settings.get).mockResolvedValueOnce({
+      ...mockSettings,
+      runtime_model_bindings: { embedding: { provider_id: "siliconflow", model_id: "BAAI/bge-m3", capability: "embedding" } },
+    })
+    navigate("#/settings?group=pipeline", { replace: true })
+    render(<SettingsPanel />)
+    const knowledge = await screen.findByRole("region", { name: "知识库索引" })
+    expect(within(knowledge).getByText(/SiliconFlow · BAAI\/bge-m3/)).toBeInTheDocument()
+    expect(within(knowledge).queryByText("独立嵌入 API 覆盖配置")).not.toBeInTheDocument()
+    expect(within(knowledge).getByRole("switch", { name: "自动索引" })).toBeEnabled()
+    fireEvent.click(within(knowledge).getByRole("button", { name: "打开模型服务商" }))
+    expect(await screen.findByRole("heading", { name: "SiliconFlow" })).toBeInTheDocument()
+  })
+
   it("asks before deleting a provider from its ⋯ menu", async () => {
     render(<SettingsPanel />)
     fireEvent.click(await screen.findByRole("button", { name: "模型服务商" }))
-    const providerList = (await screen.findByPlaceholderText("搜索服务商…")).closest("aside") as HTMLElement
+    const providerList = (await screen.findByPlaceholderText("筛选服务商…")).closest("aside") as HTMLElement
     fireEvent.click(within(providerList).getByRole("button", { name: /SiliconFlow/ }))
 
     const menu = screen.getByRole("button", { name: "「SiliconFlow」的更多操作" })
@@ -680,9 +774,9 @@ describe("SettingsPanel", () => {
 })
 
 describe("SettingsPanel on a phone", () => {
-  const onPhone = (hash: string) => {
+  const onPhone = (hash: string, coarse = true) => {
     vi.stubGlobal("matchMedia", (query: string) => ({
-      matches: query.includes("max-width: 767px"),
+      matches: query === "(width < 768px)" || (coarse && query.includes("pointer: coarse")),
       media: query,
       onchange: null,
       addEventListener: () => {},
@@ -725,7 +819,50 @@ describe("SettingsPanel on a phone", () => {
 
     expect(await screen.findByText(/灰色的部分在手机上只能查看/)).toBeInTheDocument()
     expect(within(screen.getByRole("region", { name: "音频流程" })).getByLabelText("默认处理方式")).toBeDisabled()
-    expect(screen.getByRole("region", { name: "知识库索引" }).querySelector("fieldset[disabled]")).toBeNull()
+    expect(within(screen.getByRole("region", { name: "知识库索引" })).getByRole("switch", { name: "自动索引" })).toBeEnabled()
+  })
+
+  it("keeps narrow fine-pointer settings editable and exposes search inside a group", async () => {
+    onPhone("#/settings?group=pipeline", false)
+    render(<SettingsPanel />)
+    expect(await screen.findByLabelText("默认处理方式")).toBeEnabled()
+    expect(screen.getAllByLabelText("运行设备").every((control) => !control.hasAttribute("disabled"))).toBe(true)
+    const bindings = within(screen.getByRole("region", { name: "各步骤的模型" }))
+    for (const select of bindings.getAllByRole("combobox").slice(1)) {
+      expect(select).toHaveClass("min-w-0", "max-w-full", "overflow-hidden")
+    }
+
+    const search = screen.getAllByRole("searchbox", { name: "搜索设置" })[0]
+    fireEvent.change(search, { target: { value: "BAAI/bge-m3" } })
+    const match = within(screen.getByRole("list", { name: "设置搜索结果" })).getByRole("button", { name: "模型服务商" })
+    expect(match).toBeInTheDocument()
+    fireEvent.click(match)
+    expect(await screen.findByRole("searchbox", { name: "筛选服务商" })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "全部设置" }))
+    expect(window.location.hash).toBe("#/settings")
+    expect(screen.getByRole("list", { name: "设置分组" })).toBeInTheDocument()
+  })
+
+  it("cleans an unknown group and keeps its list searchable", async () => {
+    onPhone("#/settings?group=unknown")
+    render(<SettingsPanel />)
+    expect(await screen.findByRole("list", { name: "设置分组" })).toBeInTheDocument()
+    expect(window.location.hash).toBe("#/settings")
+    const search = screen.getAllByRole("searchbox", { name: "搜索设置" })[0]
+    for (const [query, name] of [["QoderCN", /模型服务商/], ["Whisper", /语音识别/], ["密码", /访问控制/]]) {
+      fireEvent.change(search, { target: { value: query } })
+      expect(within(screen.getByRole("list", { name: "设置搜索结果" })).getByRole("button", { name })).toBeInTheDocument()
+    }
+  })
+
+  it("allows expanding read-only cookie options while keeping secrets masked", async () => {
+    onPhone("#/settings?group=sources")
+    render(<SettingsPanel />)
+    const summary = await screen.findByText("手动配置 Cookie（可选）")
+    fireEvent.click(summary)
+    expect(summary.closest("details")).toHaveAttribute("open")
+    expect(screen.getByLabelText("SESSDATA")).toHaveAttribute("readonly")
+    expect(screen.getByLabelText("SESSDATA")).toHaveAttribute("type", "password")
   })
 
   it("shows the providers as a summary without the editor", async () => {
@@ -735,6 +872,6 @@ describe("SettingsPanel on a phone", () => {
     const summary = await screen.findByRole("list", { name: "模型服务商" })
     expect(within(summary).getByText("SiliconFlow")).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: /添加服务商/ })).not.toBeInTheDocument()
-    expect(screen.queryByPlaceholderText("搜索服务商…")).not.toBeInTheDocument()
+    expect(screen.queryByPlaceholderText("筛选服务商…")).not.toBeInTheDocument()
   })
 })

@@ -202,7 +202,7 @@ export const TranscriptSegment = memo(function TranscriptSegment({
 
             {subtitle.speaker && readOnly && (
               <span
-                className="text-xs font-medium shrink-0 px-1.5 py-0.5 rounded"
+                className="text-xs font-medium shrink-0 whitespace-nowrap px-1.5 py-0.5 rounded"
                 style={{ color: speakerColor, backgroundColor: speakerColor ? `${speakerColor}15` : undefined }}
               >
                 {formatSpeakerLabel(subtitle.speaker)}
@@ -212,7 +212,7 @@ export const TranscriptSegment = memo(function TranscriptSegment({
               <DropdownMenu open={speakerDropdownOpen} onOpenChange={setSpeakerDropdownOpen}>
                 <DropdownMenuTrigger asChild>
                   <button
-                    className="text-xs font-medium shrink-0 px-1.5 py-0.5 rounded cursor-pointer hover:ring-1 hover:ring-current transition-colors duration-150"
+                    className="text-xs font-medium shrink-0 whitespace-nowrap px-1.5 py-0.5 rounded cursor-pointer hover:ring-1 hover:ring-current transition-colors duration-150"
                     style={{
                       color: speakerColor,
                       backgroundColor: speakerColor ? `${speakerColor}15` : undefined,

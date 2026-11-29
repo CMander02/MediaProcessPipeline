@@ -23,48 +23,55 @@ import httpx
 
 _DNS_CACHE: dict[str, tuple[float, tuple[str, ...]]] = {}
 _DNS_CACHE_LOCK = threading.Lock()
+_PUBLIC_DNS_ENDPOINTS = ("https://1.1.1.1/dns-query", "https://8.8.8.8/resolve")
 
 
 class UnsafeURLError(ValueError):
     """A media URL cannot be fetched from the public network."""
 
 
+def _query_public_dns(endpoint: str, host: str) -> tuple[tuple[str, ...], int]:
+    from app.core.network import httpx_client_kwargs
+
+    addresses = []
+    ttl = 60
+    with httpx.Client(**httpx_client_kwargs(endpoint), timeout=8) as client:
+        for record_type in ("A", "AAAA"):
+            response = client.get(
+                endpoint,
+                params={"name": host, "type": record_type},
+                headers={"Accept": "application/dns-json"},
+            )
+            response.raise_for_status()
+            data = response.json()
+            if data.get("Status") != 0:
+                raise UnsafeURLError("URL host could not be resolved by public DNS")
+            answers = data.get("Answer", [])
+            addresses.extend(answer["data"] for answer in answers if answer.get("type") in {1, 28})
+            ttl = min([ttl, *(int(answer.get("TTL", 0)) for answer in answers)])
+    return tuple(dict.fromkeys(addresses)), ttl
+
+
 def _resolve_fake_ip(host: str) -> tuple[str, ...]:
     """Resolve real addresses when a local VPN returns its synthetic DNS pool.
 
-    Never permit that private pool as a destination. Use a fixed numeric HTTPS
-    resolver so its own DNS cannot recurse into the synthetic pool. Ordinary
-    private DNS answers and literal benchmark IPs do not use this fallback.
+    Numeric HTTPS endpoints avoid another lookup in the synthetic pool.
     """
-    from app.core.network import httpx_client_kwargs
-
     with _DNS_CACHE_LOCK:
         cached = _DNS_CACHE.get(host)
         if cached and cached[0] > time.monotonic():
             return cached[1]
-    addresses = []
-    ttl = 60
-    try:
-        with httpx.Client(**httpx_client_kwargs("https://1.1.1.1"), timeout=8) as client:
-            for record_type in ("A", "AAAA"):
-                response = client.get(
-                    "https://1.1.1.1/dns-query",
-                    params={"name": host, "type": record_type},
-                    headers={"Accept": "application/dns-json"},
-                )
-                response.raise_for_status()
-                data = response.json()
-                if data.get("Status") != 0:
-                    raise UnsafeURLError("URL host could not be resolved by public DNS")
-                addresses.extend(
-                    answer["data"]
-                    for answer in data.get("Answer", [])
-                    if answer.get("type") in {1, 28}
-                )
-                ttl = min([ttl, *(int(answer.get("TTL", 0)) for answer in data.get("Answer", []))])
-    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
-        raise UnsafeURLError("URL host could not be resolved by public DNS") from exc
-    resolved = tuple(dict.fromkeys(addresses))
+    last_error = None
+    for endpoint in _PUBLIC_DNS_ENDPOINTS:
+        try:
+            resolved, ttl = _query_public_dns(endpoint, host)
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            last_error = exc
+        else:
+            break
+    else:
+        raise UnsafeURLError("URL host could not be resolved by public DNS") from last_error
+
     if resolved and all(_public_address(address) for address in resolved):
         with _DNS_CACHE_LOCK:
             if len(_DNS_CACHE) >= 256:

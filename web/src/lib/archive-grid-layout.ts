@@ -3,9 +3,8 @@ const COVER_RATIO = 304 / 535
 export function archiveGridLayout(width: number, height: number, infoHeight: number, viewportWidth: number) {
   const columnGap = viewportWidth >= 640 ? 20 : 12
   const minRowGap = viewportWidth >= 640 ? 16 : 12
-  const desktop = viewportWidth >= 1024
-  const baseColumns = desktop
-    ? viewportWidth >= 1972 ? 7 : Math.max(1, Math.floor((width + columnGap) / (260 + columnGap)))
+  const baseColumns = viewportWidth >= 768
+    ? Math.max(2, Math.floor((width + columnGap) / (260 + columnGap)))
     : 2
 
   const measure = (columns: number) => {
@@ -17,19 +16,17 @@ export function archiveGridLayout(width: number, height: number, infoHeight: num
   }
 
   let layout = measure(baseColumns)
-  // A denser desktop grid is useful only when it adds a row and meaningfully
-  // reduces empty space. Always derive this from the baseline, not the last layout.
-  if (viewportWidth >= 1280) {
+  const wide = viewportWidth >= 1280
+  if (wide) {
     const denser = measure(baseColumns + 1)
-    if (denser.cardWidth >= 220 && denser.rows > layout.rows
-      && layout.remaining - denser.remaining > height * 0.08) layout = denser
+    if (denser.cardWidth >= 220 && denser.rows > layout.rows && layout.remaining - denser.remaining > height * 0.08) {
+      layout = denser
+    }
   }
 
-  return {
-    columns: layout.columns,
-    pageSize: layout.columns * layout.rows,
-    // Tablet/landscape layouts often fit only two rows. Stretching their gap
-    // across the whole viewport leaves a large blank band between the cards.
-    rowGap: viewportWidth >= 1280 && layout.rows > 1 ? minRowGap + layout.remaining / (layout.rows - 1) : minRowGap,
-  }
+  const rowGap = wide && layout.rows > 1
+    ? Math.min(layout.rows === 2 ? 32 : 64, minRowGap + layout.remaining / (layout.rows - 1))
+    : minRowGap
+
+  return { columns: layout.columns, pageSize: layout.columns * layout.rows, rowGap }
 }

@@ -1,5 +1,5 @@
 import { PathPickerRow, SettingRow, SettingsSection } from "../setting-controls"
-import { Button } from "@/components/ui/button"
+import { SettingsButton as Button } from "@/components/settings/read-only-controls"
 import { type LocalAsrModelsStatus } from "@/lib/api"
 import { type SharedSettingsProps, type LocalModelSettingsProps } from "./types"
 import { SelectSettingRow, SwitchSettingRow, AdvancedSettings, NumberSettingRow } from "./controls"
@@ -133,7 +133,7 @@ export function VocalSeparationControls({
           title="选择 UVR 模型目录"
           pickerLabel="选择文件夹"
         />
-        <div className="flex flex-wrap items-center gap-3 pl-[6.75rem]">
+        <div className="flex flex-wrap items-center gap-3 settings-indent">
           <Button size="sm" variant="outline" onClick={detectLocalUvr} disabled={uvrDetecting} className="h-8">
             {uvrDetecting ? "检查中..." : "检查本机 UVR"}
           </Button>
@@ -227,7 +227,7 @@ export function AsrSettingsControls({
               <option value="paraformer-zh-int8">Paraformer Chinese INT8</option>
               <option value="whisper-small-multi-int8">Whisper Small Multilingual INT8</option>
             </SelectSettingRow>
-            <div className="space-y-1 pl-[6.75rem] text-xs text-muted-foreground">
+            <div className="space-y-1 settings-indent text-xs text-muted-foreground">
               <p>{sherpaStatus ? `本地模型 ${installedCount}/${sherpaStatus.models.length} 可用` : "正在读取本地模型状态"}</p>
               {sherpaStatus?.models.map((model) => (
                 <p key={model.id} className="flex items-center gap-2">
@@ -389,7 +389,7 @@ export function LocalLlmSettingsControls({ settings, updateSetting, saving, save
           value={String(settings.local_llm_device ?? "auto")}
           onChange={(value) => updateSetting("local_llm_device", value)} />
         {engine === "llama_cpp" ? (
-          <div className="pl-[6.75rem]">
+          <div className="settings-indent">
             <Button
               size="sm"
               variant="outline"

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import App from "./App"
 import type { LibraryControls } from "@/hooks/use-library-controls"
-import { navigate, type Route } from "@/lib/router"
+import { navigate, primaryNavigationHash, type Route } from "@/lib/router"
 
 vi.mock("@/hooks/use-app-access", () => ({ AppAccessBoundary: ({ children }: { children: ReactNode }) => children }))
 vi.mock("@/hooks/use-app-startup", () => ({ useAppStartup: vi.fn() }))
@@ -33,20 +33,25 @@ vi.mock("@/components/ui/sonner", () => ({ Toaster: () => null }))
 
 afterEach(cleanup)
 
-describe("shared library header", () => {
-  it.each(["#/result/archive?path=D%3A%5Carchive&taskId=task-1", "#/result/task/task-1"])("keeps the complete library header on %s", (resultHash) => {
+describe("library header by route", () => {
+  it.each(["#/result/archive?path=D%3A%5Carchive&taskId=task-1", "#/result/task/task-1"])("hides library tools on %s and restores filters upon return", (resultHash) => {
     act(() => navigate("#/files?q=course-search&page=3&folder=course"))
     render(<App />)
 
-    const search = screen.getByRole("search", { name: "文件搜索与筛选" })
+    expect(screen.getByRole("search", { name: "文件搜索与筛选" }).textContent).toBe("course-search")
     act(() => navigate(resultHash))
 
     expect(screen.getByRole("main").textContent).toBe("result")
-    expect(screen.getByRole("banner").getAttribute("data-active-page")).toBe("files")
-    expect(screen.getByRole("navigation", { name: "文件位置" })).toBeTruthy()
-    expect(screen.getByRole("group", { name: "文件视图" })).toBeTruthy()
-    expect(screen.getByRole("search", { name: "文件搜索与筛选" })).toBe(search)
-    expect(search.textContent).toBe("course-search")
+    expect(screen.getByRole("banner").getAttribute("data-active-page")).toBe("result")
+    expect(screen.queryByRole("navigation", { name: "文件位置" })).toBeNull()
+    expect(screen.queryByRole("group", { name: "文件视图" })).toBeNull()
+    expect(screen.queryByRole("search", { name: "文件搜索与筛选" })).toBeNull()
+
+    act(() => navigate(primaryNavigationHash("files", "result")))
+    expect(screen.getByRole("search", { name: "文件搜索与筛选" }).textContent).toBe("course-search")
+
+    act(() => navigate(primaryNavigationHash("files", "files")))
+    expect(screen.getByRole("search", { name: "文件搜索与筛选" }).textContent).toBe("")
 
     act(() => navigate("#/settings"))
     expect(screen.getByRole("banner").getAttribute("data-active-page")).toBe("settings")

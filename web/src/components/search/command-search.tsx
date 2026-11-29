@@ -208,7 +208,7 @@ export function CommandSearch() {
     <Dialog open={open} onOpenChange={(next) => (next ? openSearch() : closeSearch())}>
       <DialogContent
         showCloseButton={false}
-        className="top-[10vh] flex max-h-[min(80vh,42rem)] translate-y-0 flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl"
+        className="top-[10dvh] flex max-h-[min(80dvh,42rem)] translate-y-0 flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl"
         onCloseAutoFocus={() => setQuery("")}
       >
         <DialogTitle className="sr-only">搜索</DialogTitle>
@@ -237,7 +237,7 @@ export function CommandSearch() {
                 <>
                   <HugeiconsIcon icon={item.icon} className="size-4 shrink-0 text-muted-foreground" />
                   <span className="truncate">{item.label}</span>
-                  {item.key === "new" && <kbd className="ml-auto text-xs text-muted-foreground">Ctrl N</kbd>}
+                  {item.key === "new" && <kbd className="ml-auto hidden text-xs text-muted-foreground md:inline">Ctrl N</kbd>}
                 </>
               )))}
             </Section>
@@ -307,9 +307,9 @@ export function CommandSearch() {
               正在建立字幕索引 {progress[0]}/{progress[1]}，结果还不完整
             </span>
           ) : (
-            <span>↑↓ 选择 · Enter 打开 · Esc 关闭</span>
+            <span className="hidden md:inline">↑↓ 选择 · Enter 打开 · Esc 关闭</span>
           )}
-          <span className="ml-auto hidden sm:inline">Ctrl K</span>
+          <span className="ml-auto hidden md:inline">Ctrl K</span>
         </div>
       </DialogContent>
     </Dialog>

@@ -17,6 +17,8 @@ describe("mobile detail navigation", () => {
     expect(back).toHaveBeenCalledOnce()
     fireEvent.click(screen.getByRole("button", { name: "展开顶部工具栏" }))
     expect(screen.queryByRole("navigation", { name: "内容导航" })).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "返回列表" }))
+    expect(back).toHaveBeenCalledTimes(2)
     expect(screen.getByRole("textbox", { name: "搜索文件" })).toBe(input)
     fireEvent.click(screen.getByRole("button", { name: "收起顶部工具栏" }))
     expect(screen.getByRole("navigation", { name: "内容导航" })).toBeTruthy()

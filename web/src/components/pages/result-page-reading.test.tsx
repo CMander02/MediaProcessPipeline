@@ -29,7 +29,7 @@ beforeEach(() => {
   mocks.get.mockResolvedValue(archive)
   mocks.readFile.mockImplementation(async (path: string) => path.endsWith("summary.md") ? "Summary text" : "")
   vi.stubGlobal("matchMedia", (query: string) => ({
-    matches: mocks.phone && query.includes("max-width: 767px"), addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    matches: mocks.phone && query.includes("width < 768px"), addEventListener: vi.fn(), removeEventListener: vi.fn(),
   }))
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} })
 })
@@ -66,4 +66,30 @@ describe("text-only desktop reading", () => {
     expect(screen.queryByRole("button", { name: "展开侧栏" })).toBeNull()
     expect(view.container.querySelector("[data-mobile-player]")).toBeTruthy()
   })
+})
+
+it("keeps the loading state until the archived summary finishes loading", async () => {
+  let resolveSummary!: (content: string) => void
+  mocks.readFile.mockImplementation((path: string) => path.endsWith("summary.md")
+    ? new Promise<string>((resolve) => { resolveSummary = resolve })
+    : Promise.resolve(""))
+  render(<ResultPageComplete archivePath={archive.path} taskId={null} />)
+  expect(screen.getByRole("status").textContent).toContain("正在加载摘要")
+  expect(screen.queryByText("暂无摘要")).toBeNull()
+  resolveSummary("An archived summary")
+  expect(await screen.findByText("An archived summary")).toBeTruthy()
+})
+
+it("renders a Zhihu note body once and provides its summary separately", async () => {
+  mocks.phone = true
+  mocks.get.mockResolvedValue({ ...archive, has_video: false, metadata: {
+    content_subtype: "text_note", source_url: "https://www.zhihu.com/question/123",
+  } })
+  mocks.readFile.mockImplementation(async (path: string) => path.endsWith("source.md") ? "唯一正文 $P(H)$ **重点**" : "")
+  const { container } = render(<ResultPageComplete archivePath={archive.path} taskId={null} />)
+  await screen.findByText("重点")
+  expect(screen.getAllByText("重点")).toHaveLength(1)
+  expect(screen.queryByRole("tab", { name: "正文" })).toBeNull()
+  expect(container.querySelectorAll(".katex")).toHaveLength(1)
+  expect(container.querySelector("strong")?.textContent).toBe("重点")
 })

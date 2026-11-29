@@ -1,8 +1,8 @@
 /** @vitest-environment jsdom */
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import "@testing-library/jest-dom/vitest"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { api } from "@/lib/api"
+import { api, configureApiClient } from "@/lib/api"
 import type { UpdateCheckResponse } from "@/lib/software-update"
 import { PlatformProvider } from "@/platform/platform-context"
 import { createWebPlatform } from "@/platform/web-platform"
@@ -21,12 +21,14 @@ const release: UpdateCheckResponse = {
   ],
 }
 
+let server = 0
 beforeEach(() => {
+  configureApiClient({ baseUrl: "https://update-test-" + ++server + ".invalid" })
   vi.spyOn(api, "health").mockResolvedValue({ status: "ok", version: "0.9.0" })
   vi.spyOn(api.updates, "check").mockResolvedValue(release)
   vi.spyOn(api.updates, "download").mockResolvedValue({ path: "/data/tmp/updates/0.10.0/package.tar.gz", sha256: "a".repeat(64), asset_name: release.assets[0].name, version: "0.10.0", instructions: "停止后端后解压更新包。" })
 })
-afterEach(() => { cleanup(); vi.restoreAllMocks() })
+afterEach(() => { cleanup(); configureApiClient({ baseUrl: "" }); vi.restoreAllMocks() })
 
 describe("software updates", () => {
   it("reads backend version and displays a newer release with notes and recommended packages", async () => {
@@ -36,7 +38,7 @@ describe("software updates", () => {
     await screen.findByText("发现新版本：0.10.0")
     expect(api.updates.check).toHaveBeenCalledWith(true)
     expect(screen.getByText(/新增多设备同步/)).toHaveTextContent("修复设备选择")
-    expect(screen.getByRole("combobox", { name: "更新包" })).toHaveValue(release.assets[0].name)
+    expect(screen.getByRole("combobox", { name: "更新包" })).toHaveTextContent(release.assets[0].name)
     expect(screen.queryByRole("option", { name: "SHA256SUMS.txt" })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: "下载并校验更新包" }))
     await screen.findByText("更新包已通过 SHA-256 校验。")
@@ -49,7 +51,9 @@ describe("software updates", () => {
     render(<SoftwareUpdates mobile={false} />)
     fireEvent.click(screen.getByRole("button", { name: "检查更新" }))
     const select = await screen.findByRole("combobox", { name: "更新包" })
-    fireEvent.change(select, { target: { value: release.assets[1].name } })
+    Element.prototype.scrollIntoView ??= () => {}
+    fireEvent.keyDown(select, { key: "ArrowDown" })
+    fireEvent.click(screen.getByRole("option", { name: release.assets[1].name }))
     fireEvent.click(screen.getByRole("button", { name: "下载并校验更新包" }))
     await waitFor(() => expect(api.updates.download).toHaveBeenCalledWith(release.assets[1].name))
   })
@@ -95,6 +99,28 @@ describe("software updates", () => {
     expect(screen.getByRole("button", { name: "检查更新" })).toBeDisabled()
     await screen.findByText("更新包已通过 SHA-256 校验。")
     expect(api.updates.download).toHaveBeenCalledOnce()
+  })
+
+  it("shares an in-flight check and its cached result when navigating away and back", async () => {
+    let resolveCheck: ((value: UpdateCheckResponse) => void) | undefined
+    vi.mocked(api.updates.check).mockReturnValue(new Promise((resolve) => { resolveCheck = resolve }))
+    const first = render(<SoftwareUpdates mobile={false} />)
+    await screen.findByText("当前后端版本：0.9.0")
+    fireEvent.click(screen.getByRole("button", { name: "检查更新" }))
+    first.unmount()
+
+    const second = render(<SoftwareUpdates mobile={false} />)
+    expect(screen.getByText("当前后端版本：0.9.0")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "检查中…" })).toBeDisabled()
+    await act(async () => { resolveCheck?.(release) })
+    await screen.findByText("发现新版本：0.10.0")
+    second.unmount()
+
+    render(<SoftwareUpdates mobile={false} />)
+    expect(screen.getByText("发现新版本：0.10.0")).toBeInTheDocument()
+    expect(screen.queryByText(/读取中/)).not.toBeInTheDocument()
+    expect(api.health).toHaveBeenCalledOnce()
+    expect(api.updates.check).toHaveBeenCalledOnce()
   })
 
   it.each([false, true])("opens Release externally on mobile (native: %s)", async (native) => {

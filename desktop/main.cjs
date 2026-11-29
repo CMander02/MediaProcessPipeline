@@ -1,6 +1,7 @@
 const { app, BrowserWindow, Menu, ipcMain, dialog, shell, screen, session } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
+const { finished } = require('node:stream/promises');
 const { pathToFileURL } = require('node:url');
 const { BackendController, SERVER_URL } = require('./backend.cjs');
 const { discoverProject } = require('./project.cjs');
@@ -22,7 +23,7 @@ let window;
 let backend;
 let settingsFile;
 let logDirectory;
-let logFile;
+let logStream;
 let project = '';
 let connecting;
 let initialPageLoading = false;
@@ -32,7 +33,7 @@ let canQuit = false;
 let state = { phase: 'starting', title: '正在连接 MPP', message: '正在检查本机服务…', project };
 
 function log(message) {
-  if (logFile) fs.appendFileSync(logFile, String(message), 'utf8');
+  if (logStream?.writable) logStream.write(String(message));
 }
 
 function report(error, reload = false) {
@@ -159,15 +160,18 @@ function secureWindow() {
 }
 
 async function start() {
-  fs.mkdirSync(app.getPath('userData'), { recursive: true });
+  await fs.promises.mkdir(app.getPath('userData'), { recursive: true });
   app.setAppLogsPath();
   logDirectory = app.getPath('logs');
-  fs.mkdirSync(logDirectory, { recursive: true });
-  logFile = path.join(logDirectory, 'desktop.log');
-  if (fs.existsSync(logFile)) {
-    fs.copyFileSync(logFile, path.join(logDirectory, 'desktop.previous.log'));
-    fs.writeFileSync(logFile, '');
+  await fs.promises.mkdir(logDirectory, { recursive: true });
+  const logFile = path.join(logDirectory, 'desktop.log');
+  try {
+    await fs.promises.copyFile(logFile, path.join(logDirectory, 'desktop.previous.log'));
+  } catch (error) {
+    if (error.code !== 'ENOENT') console.error(error);
   }
+  logStream = fs.createWriteStream(logFile, { encoding: 'utf8' });
+  logStream.on('error', console.error);
   settingsFile = path.join(app.getPath('userData'), 'desktop-settings.json');
   let saved;
   try { saved = JSON.parse(fs.readFileSync(settingsFile, 'utf8')).project; } catch { /* First launch. */ }
@@ -276,7 +280,12 @@ if (!app.requestSingleInstanceLock()) {
     updateState({ phase: 'stopping', title: '正在退出 MPP', message: '正在释放后端进程和模型…' });
     // Close our own EventSource/media connections before draining the daemon.
     if (window && !window.isDestroyed()) window.destroy();
-    Promise.resolve(backend?.stop()).catch(log).finally(() => {
+    Promise.resolve(backend?.stop()).catch(log).then(async () => {
+      if (logStream?.writable) {
+        logStream.end();
+        await finished(logStream, { cleanup: true }).catch(console.error);
+      }
+    }).finally(() => {
       canQuit = true;
       app.quit();
     });

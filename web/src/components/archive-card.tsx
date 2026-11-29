@@ -232,7 +232,7 @@ export function ArchiveCard({
           >
             {/* Thumbnail */}
             <div className={cn(
-              compact ? "relative aspect-[535/304] w-full overflow-hidden rounded-lg bg-muted max-md:aspect-[4/3] max-md:rounded-md" : "relative aspect-video w-full overflow-hidden rounded-lg bg-muted",
+              compact ? "relative aspect-[535/304] w-full overflow-hidden rounded-lg bg-muted max-md:rounded-md" : "relative aspect-video w-full overflow-hidden rounded-lg bg-muted",
               selected && "ring-2 ring-primary ring-offset-2 ring-offset-background",
             )}>
               {showThumbnail && thumbnailUrl ? (
@@ -252,6 +252,7 @@ export function ArchiveCard({
                   uploader={uploader}
                   sourceUrl={sourceUrl}
                   hintText={typeof archive.metadata?.description === "string" ? archive.metadata.description : null}
+                  hideHint={Boolean(statusPill)}
                   mediaLabel={mediaLabel}
                   isVideo={archive.has_video}
                   isImageNote={isImageNote}
@@ -295,15 +296,15 @@ export function ArchiveCard({
             {/* Info */}
             <div data-archive-info className={compact ? "flex flex-col gap-0 pt-[3px] px-0.5 max-md:pt-1.5" : "flex flex-col gap-1 pt-2 px-0.5"}>
               <h3
-                className={compact ? "line-clamp-2 min-h-[2lh] text-[13px] font-medium leading-[1.2] group-hover:text-primary transition-colors max-md:text-sm max-md:leading-[1.45]" : "line-clamp-2 min-h-[2lh] text-sm font-medium leading-snug group-hover:text-primary transition-colors"}
+                className={compact ? "line-clamp-2 min-h-[2lh] text-[0.8125rem] font-medium leading-[1.2] group-hover:text-primary transition-colors max-md:text-sm max-md:leading-[1.45]" : "line-clamp-2 min-h-[2lh] text-sm font-medium leading-snug group-hover:text-primary transition-colors"}
                 title={untitled ? `${title}（没有取到标题）` : title}
               >
                 {title}
                 {untitled && <span className="ml-1 text-xs font-normal text-muted-foreground">未取得标题</span>}
               </h3>
-              {/* Fixed height: the page size is computed from one card, so every card must be as tall */}
-              <div className={compact ? "flex h-3.5 min-w-0 items-center gap-1.5 overflow-hidden text-[11px] leading-none text-muted-foreground max-md:h-5 max-md:text-xs" : "flex h-4 min-w-0 items-center gap-2 overflow-hidden text-xs leading-none text-muted-foreground"}>
-                <span className={cn("shrink-0 tabular-nums", uploader && "max-md:hidden")}>{formatArchiveTime(archive.created_at, archive.date)}</span>
+              {/* Measure the information row with the current root font size. */}
+              <div className={compact ? "flex min-h-[max(1rem,1lh)] min-w-0 items-center gap-1.5 overflow-hidden text-[0.6875rem] leading-tight text-muted-foreground max-md:min-h-5 max-md:text-xs max-[360px]:gap-1" : "flex min-h-[max(1rem,1lh)] min-w-0 items-center gap-2 overflow-hidden text-xs leading-tight text-muted-foreground"}>
+                <span className={cn("min-w-0 truncate tabular-nums", uploader && "max-md:hidden")}>{formatArchiveTime(archive.created_at, archive.date)}</span>
                 <span className="flex shrink-0 items-center" title={mediaLabel}>
                   <HugeiconsIcon
                     icon={archive.has_video ? Video01Icon : isImageNote ? Image01Icon : isTextNote ? Note01Icon : MusicNote01Icon}
@@ -312,7 +313,7 @@ export function ArchiveCard({
                   />
                 </span>
                 {folderName && (
-                  <span className="flex min-w-0 max-w-[45%] shrink-0 items-center gap-0.5 rounded bg-muted px-1 py-px text-foreground/75" title={`在文件夹「${folderName}」中`}>
+                  <span className="flex min-w-0 max-w-[45%] shrink items-center gap-0.5 rounded bg-muted px-1 py-px text-foreground/75" title={`在文件夹「${folderName}」中`}>
                     <HugeiconsIcon icon={FolderOpenIcon} className="h-3 w-3 shrink-0" strokeWidth={1.75} />
                     <span className="truncate">{folderName}</span>
                   </span>
@@ -355,7 +356,7 @@ export function ArchiveCard({
               aria-label={`选择「${title}」`}
               onClick={(event) => { event.stopPropagation(); onSelect(event) }}
               className={cn(
-                "absolute left-1.5 top-1.5 z-10 flex size-5 items-center justify-center rounded border-[1.5px] shadow-sm transition-opacity",
+                "absolute left-1.5 top-1.5 z-10 flex size-5 items-center justify-center rounded border-[1.5px] max-md:size-10 shadow-sm transition-opacity",
                 selected ? "border-primary bg-primary text-primary-foreground" : "border-white bg-black/30 text-transparent",
                 selectionMode || selected ? "opacity-100" : "opacity-0 focus-visible:opacity-100 group-hover:opacity-100",
               )}
@@ -366,7 +367,7 @@ export function ArchiveCard({
 
           {/* Hover actions: one quick action + the same menu as right-click */}
           {!selectionMode && (
-            <div className="absolute right-1.5 top-1.5 z-10 flex items-center gap-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+            <div className="absolute right-1.5 top-1.5 z-10 flex items-center gap-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100 max-md:opacity-100 [@media(hover:none)]:opacity-100">
               {quickAction && (
                 <button
                   type="button"
@@ -383,7 +384,7 @@ export function ArchiveCard({
                     type="button"
                     aria-label={`「${title}」的更多操作`}
                     onClick={(event) => event.stopPropagation()}
-                    className="flex size-6 items-center justify-center rounded bg-background/95 shadow-sm hover:bg-background"
+                    className="flex size-6 items-center justify-center rounded bg-background/95 shadow-sm hover:bg-background max-md:size-10 [@media(hover:none)]:size-10"
                   >
                     <HugeiconsIcon icon={MoreHorizontalIcon} className="size-4" />
                   </button>

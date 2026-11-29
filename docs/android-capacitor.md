@@ -118,6 +118,13 @@ Keystore、密码和 APK/AAB 均保持在仓库外。Release 编译检查可独�
 
 部署服务端包时，在解压后的目录运行 `uv sync`。配置 API Token 后运行 `./scripts/start-web.sh --server --no-browser`。服务端包包含 `web/dist`，启动服务无需安装 Node.js。
 
-手机安装 Obtainium 后添加仓库 `https://github.com/CMander02/MediaProcessPipeline`，APK 筛选设为 `^MPP-android\.apk$`，按需要启用后台检查和更新通知。正式用户默认排除预发布版本。
+### 每日检查 APK 更新
+
+1. 在 Obtainium 添加 `https://github.com/CMander02/MediaProcessPipeline`，将 APK 筛选设为 `^MPP-android\.apk$`。保持排除预发布版本。
+2. 打开 **Settings → Updates**，将 **Background update interval** 设为 **24 小时**（**1440 分钟**）。允许 Obtainium 后台运行并发送更新通知。若只需要每日后台检查，关闭 **Check on start**。
+3. 若允许自动下载并安装，将适用的网络和充电条件设为 **Check and update**，然后启用 **Enable background silent installs**。Android 在覆盖安装时验证 APK 签名。如果安装来源、Android 版本或权限需要用户确认，Obtainium 会通知用户处理更新。
+4. 若需要下载后核对 Release 的 `SHA256SUMS.txt`，关闭静默安装。在更新通知中打开 Release，下载 APK 和 `SHA256SUMS.txt`，再核对 `MPP-android.apk` 的 SHA-256。Obtainium 的后台更新使用 Android 安装签名校验。
+
+[Obtainium 后台更新说明](https://wiki.obtainium.imranr.dev/app_tracking/) · [Windows、macOS 与 Linux 每日下载配置](cli.md#每日下载更新)
 
 云端内容同步不依赖 APK 更新。发布 APK 也不会更新云端服务：同步修复需将后端与 `web/dist` 一并部署到云端，安卓则安装包含新前端的 APK。

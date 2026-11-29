@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react"
 import { HugeiconsIcon } from "@hugeicons/react"
-import { ArrowLeft01Icon, Copy01Icon, Folder01Icon, HardDriveIcon, Loading03Icon } from "@hugeicons/core-free-icons"
+import { Copy01Icon, Loading03Icon } from "@hugeicons/core-free-icons"
 
-import { Button } from "@/components/ui/button"
+import { SettingsButton as Button } from "@/components/settings/read-only-controls"
 import {
   Dialog,
   DialogContent,
@@ -15,96 +15,12 @@ import { Input } from "@/components/ui/input"
 import { useAppAccess } from "@/hooks/use-app-access-context"
 import { api } from "@/lib/api"
 import { notifyError, notifySuccess } from "@/lib/notify"
-
-interface FolderEntry {
-  name: string
-  path: string
-}
-
-function parentOf(path: string): string {
-  const trimmed = path.replace(/[\\/]+$/, "")
-  const cut = Math.max(trimmed.lastIndexOf("\\"), trimmed.lastIndexOf("/"))
-  if (cut <= 0) return ""
-  const parent = trimmed.slice(0, cut)
-  // "D:" alone is the drive's current directory on Windows; keep the root.
-  return /^[A-Za-z]:$/.test(parent) ? `${parent}\\` : parent
-}
+import { PathBrowser } from "./path-browser"
+import { parentOf } from "./path-parent"
 
 /** Folders below the drive; the backend refuses a drive root or its first level as the library. */
 function folderDepth(path: string): number {
   return path.replace(/^[A-Za-z]:/, "").split(/[\\/]+/).filter(Boolean).length
-}
-
-/** Folders on the server: drives at the top, then one level at a time. */
-function FolderBrowser({ path, onOpen }: { path: string; onOpen: (path: string) => void }) {
-  const [entries, setEntries] = useState<FolderEntry[] | null>(null)
-  const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    let cancelled = false
-    const load = path
-      ? api.filesystem.browse(path, "directory").then((result) => {
-        if (!result.success) throw new Error(result.error || "打不开这个文件夹")
-        // The listing includes "..", which the 上一级 button already covers.
-        return result.items.filter((item) => item.is_dir && item.name !== "..")
-      })
-      : api.filesystem.drives().then((result) => result.drives)
-    load
-      .then((items) => {
-        if (cancelled) return
-        setEntries(items.map((item) => ({ name: item.name, path: item.path })))
-        setError(null)
-      })
-      .catch((reason) => {
-        if (cancelled) return
-        setEntries([])
-        setError(reason instanceof Error ? reason.message : String(reason))
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [path])
-
-  return (
-    <div className="rounded-md border">
-      <div className="flex items-center gap-1 border-b px-1 py-1">
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="h-7 gap-1 px-2 text-xs"
-          disabled={!path}
-          onClick={() => onOpen(parentOf(path))}
-        >
-          <HugeiconsIcon icon={ArrowLeft01Icon} className="size-3.5" />
-          上一级
-        </Button>
-        <span className="min-w-0 truncate font-mono text-xs text-muted-foreground" title={path}>{path || "此电脑"}</span>
-      </div>
-      <ul className="max-h-56 overflow-y-auto py-1" aria-label="文件夹">
-        {entries === null && (
-          <li className="flex items-center gap-2 px-3 py-2 text-sm text-muted-foreground">
-            <HugeiconsIcon icon={Loading03Icon} className="size-4 animate-spin" />
-            正在读取…
-          </li>
-        )}
-        {error && <li className="px-3 py-2 text-sm text-destructive">{error}</li>}
-        {entries?.length === 0 && !error && <li className="px-3 py-2 text-sm text-muted-foreground">这里没有子文件夹</li>}
-        {entries?.map((entry) => (
-          <li key={entry.path}>
-            <button
-              type="button"
-              onClick={() => onOpen(entry.path)}
-              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm hover:bg-muted"
-            >
-              <HugeiconsIcon icon={path ? Folder01Icon : HardDriveIcon} className="size-4 shrink-0 text-muted-foreground" />
-              <span className="truncate">{entry.name || entry.path}</span>
-            </button>
-          </li>
-        ))}
-      </ul>
-    </div>
-  )
 }
 
 function CommandLine({ command }: { command: string }) {
@@ -116,7 +32,7 @@ function CommandLine({ command }: { command: string }) {
   return (
     <div className="flex items-center gap-2 rounded-md bg-muted px-2 py-1.5">
       <code className="min-w-0 flex-1 truncate font-mono text-xs" title={command}>{command}</code>
-      <Button type="button" variant="ghost" size="icon-sm" className="size-6" onClick={copy} aria-label="复制命令">
+      <Button type="button" variant="ghost" size="icon-sm" className="size-9 sm:size-7" onClick={copy} aria-label="复制命令">
         <HugeiconsIcon icon={Copy01Icon} className="size-3.5" />
       </Button>
     </div>
@@ -184,18 +100,18 @@ export function LibraryLocation({
   return (
     <div className="space-y-1.5">
       <div className="flex items-center gap-3">
-        <span className="w-24 shrink-0 text-sm text-muted-foreground">位置</span>
-        <span className="min-w-0 flex-1 truncate font-mono text-sm" title={value}>{value || "未设置"}</span>
-        <Button type="button" variant="outline" size="sm" onClick={begin}>
+        <span className="settings-label">位置</span>
+        <span className="min-w-0 flex-1 wrap-anywhere font-mono text-sm" title={value}>{value || "未设置"}</span>
+        <Button type="button" variant="outline" size="sm" className="min-h-9" onClick={begin}>
           更改…
         </Button>
       </div>
       {archiveCount !== null && (
-        <p className="pl-[6.75rem] text-xs text-muted-foreground">{archiveCount} 个条目</p>
+        <p className="settings-indent text-xs text-muted-foreground">{archiveCount} 个条目</p>
       )}
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="sm:max-w-xl">
+        <DialogContent className="max-h-[calc(100dvh-1rem)] overflow-y-auto sm:max-w-xl">
           <DialogHeader>
             <DialogTitle>更改资料库位置</DialogTitle>
             <DialogDescription>
@@ -205,7 +121,9 @@ export function LibraryLocation({
 
           <div className="space-y-3">
             {canBrowse && (
-              <FolderBrowser
+              <PathBrowser
+                key={browsing}
+                mode="directory"
                 path={browsing}
                 onOpen={(path) => {
                   setBrowsing(path)
@@ -241,8 +159,8 @@ export function LibraryLocation({
           </div>
 
           <DialogFooter>
-            <Button type="button" variant="ghost" onClick={() => setOpen(false)}>取消</Button>
-            <Button type="button" onClick={() => void switchNow()} disabled={!ready || switching}>
+            <Button type="button" variant="ghost" className="min-h-9" onClick={() => setOpen(false)}>取消</Button>
+            <Button type="button" className="min-h-9" onClick={() => void switchNow()} disabled={!ready || switching}>
               {switching && <HugeiconsIcon icon={Loading03Icon} className="size-4 animate-spin" />}
               切换到这里
             </Button>

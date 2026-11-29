@@ -56,3 +56,8 @@ describe("formatSourceDescriptionMarkdown", () => {
     expect(formatted).not.toContain("Log in or sign up for X")
   })
 })
+
+it("preserves a Markdown emphasis span around the first colon in a note", () => {
+  const markdown = "**贝叶斯：** 这里有公式 $P(H)$"
+  expect(formatSourceDescriptionMarkdown(markdown)).toBe(markdown)
+})

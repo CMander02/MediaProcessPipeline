@@ -1,5 +1,6 @@
 import { useAppAccess } from "@/hooks/use-app-access-context"
 import { useMediaQuery } from "@/hooks/use-media-query"
+import { PHONE_SETTINGS_QUERY } from "../device-policy"
 import { usePlatform } from "@/platform/use-platform"
 import type { ComputeCapabilities } from "@/lib/api"
 import { SelectSettingRow } from "./controls"
@@ -30,7 +31,7 @@ export function DeviceSettingRow({
 }) {
   const { capabilities } = useAppAccess()
   const platform = usePlatform()
-  const phone = useMediaQuery("(max-width: 767px)")
+  const phone = useMediaQuery(PHONE_SETTINGS_QUERY)
   if (platform.isNative || phone) return null
 
   const gpu = gpuLabel(component, capabilities?.compute_capabilities)
@@ -42,7 +43,7 @@ export function DeviceSettingRow({
         <option value="gpu">{gpu}</option>
         <option value="cpu">CPU</option>
       </SelectSettingRow>
-      <p className="pl-[6.75rem] text-xs text-muted-foreground">
+      <p className="settings-indent text-xs text-muted-foreground">
         {gpu.includes("不可用") ? "自动模式使用 CPU；显式选择 GPU 时会检查运行时支持。" : "自动模式优先使用可用 GPU，无可用 GPU 时使用 CPU。GPU 需要模型运行时支持。"}
       </p>
     </div>

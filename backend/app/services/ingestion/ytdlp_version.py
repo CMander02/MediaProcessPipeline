@@ -205,26 +205,27 @@ def warn_if_stale() -> YtdlpVersionInfo | None:
 
 def _upgrade_commands(minimum: str | None = None) -> list[list[str]]:
     # A lower bound prevents a lagging mirror from downgrading the installation.
-    requirement = f"yt-dlp>={minimum}" if minimum else "yt-dlp"
+    requirement = "yt-dlp[default]"
+    if minimum:
+        requirement += f">={minimum}"
     uv = shutil.which("uv")
     commands = []
     for _source, index in _SOURCES:
         if uv:
             cmd = [
                 uv,
-                "sync",
-                "--project",
-                str(_PROJECT_ROOT),
+                "pip",
+                "install",
                 "--python",
                 sys.executable,
-                "--inexact",
                 "--upgrade-package",
-                requirement,
+                "yt-dlp",
                 "--prerelease",
                 "disallow",
+                requirement,
             ]
             if index:
-                cmd += ["--default-index", index]
+                cmd += ["--no-config", "--default-index", index]
         else:
             cmd = [sys.executable, "-m", "pip", "install", "-U", "--quiet", requirement]
             if index:

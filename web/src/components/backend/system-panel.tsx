@@ -218,15 +218,15 @@ function ErrorsCard({ status }: { status: SystemStatus }) {
   return (
     <Card className="gap-3 shadow-none xl:col-span-3">
       <CardHeader>
-        <CardTitle className="flex items-center gap-2">
-          <HugeiconsIcon icon={Alert02Icon} className="size-4 text-muted-foreground" />
+        <CardTitle className="flex items-center gap-2 whitespace-nowrap">
+          <HugeiconsIcon icon={Alert02Icon} className="size-4 shrink-0 text-muted-foreground" />
           最近 24 小时
         </CardTitle>
         <CardDescription>
           {errors.count ? `${errors.count} 条错误日志` : "没有错误日志"}
           {failed > 0 ? ` · ${failed} 个任务失败` : " · 没有任务失败"}
         </CardDescription>
-        <CardAction className="flex gap-1">
+        <CardAction className="flex flex-wrap gap-1 max-sm:col-start-1 max-sm:row-start-3">
           {failed > 0 && (
             <Button variant="ghost" size="sm" onClick={() => navigate(buildHash("files", { status: "failed" }))}>
               查看失败的任务

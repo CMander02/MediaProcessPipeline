@@ -20,16 +20,12 @@ import re
 import ssl
 import subprocess
 import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import Any
 
 import httpx
 
-from app.core.public_urls import (
-    public_httpx_client_kwargs as httpx_client_kwargs,
-    public_urlopen as urllib_urlopen,
-)
+from app.core.public_urls import public_httpx_client_kwargs as httpx_client_kwargs
 
 logger = logging.getLogger(__name__)
 
@@ -37,9 +33,11 @@ logger = logging.getLogger(__name__)
 _HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
     "Origin": "https://www.bilibili.com",
+    "Accept-Encoding": "identity",
 }
 
 _CHUNK_SIZE = 1024 * 1024  # 1 MB
+_RANGE_SIZE = 8 * _CHUNK_SIZE
 
 
 def _sanitize_filename(s: str) -> str:
@@ -47,46 +45,55 @@ def _sanitize_filename(s: str) -> str:
     return re.sub(r'[\\/:*?"<>|]', '_', s).strip()
 
 
+def _range_lengths(response: httpx.Response, offset: int, end: int) -> tuple[int, int]:
+    content_range = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", response.headers.get("Content-Range", ""))
+    if content_range:
+        start, last, total = map(int, content_range.groups())
+        if start == offset and start <= last == min(end, total - 1):
+            return last - start + 1, total
+    raise RuntimeError("Bilibili CDN returned an invalid Content-Range")
+
+
 def _download_stream(url: str, dest: Path, title: str, referer: str, cookie: str = "") -> None:
-    """Download a single DASH stream (video or audio) to dest.
-
-    Tries the primary URL first, then falls back to backup URLs on failure.
-    Downloads in 1 MB chunks and writes directly to dest.
-
-    Args:
-        url: Primary CDN URL.
-        dest: Destination file path.
-        title: Human-readable label used in log messages.
-        referer: Referer header value (e.g. https://www.bilibili.com/video/BVxxx).
-        cookie: Optional cookie header string for authenticated requests.
-    """
-    headers = dict(_HEADERS)
-    headers["Referer"] = referer
+    """Fetch a track in bounded byte ranges, or accept a complete 200 response."""
+    headers = {**_HEADERS, "Referer": referer}
     if cookie:
         headers["Cookie"] = cookie
-
-    req = urllib.request.Request(url, headers=headers)
+    downloaded = 0
+    total = None
     try:
-        with urllib_urlopen(req, timeout=60) as resp:
-            total = int(resp.headers.get("Content-Length", 0))
-            downloaded = 0
-            with open(dest, "wb") as f:
-                while True:
-                    chunk = resp.read(_CHUNK_SIZE)
-                    if not chunk:
-                        break
-                    f.write(chunk)
-                    downloaded += len(chunk)
-            if not downloaded or (total and downloaded < total):
-                raise RuntimeError(
-                    f"Incomplete download: {downloaded}/{total} bytes for {title}"
-                )
-        logger.info(f"Downloaded {title}: {downloaded:,} bytes -> {dest.name}")
-    except Exception as e:
-        logger.warning(f"Primary URL failed for {title}: {e} — dest will be incomplete/missing")
-        if dest.exists():
-            dest.unlink()
+        with httpx.Client(**httpx_client_kwargs(url), timeout=60, follow_redirects=True) as client:
+            with dest.open("wb") as output:
+                while total is None or downloaded < total:
+                    end = downloaded + _RANGE_SIZE - 1
+                    if total is not None:
+                        end = min(end, total - 1)
+                    with client.stream(
+                        "GET", url, headers={**headers, "Range": f"bytes={downloaded}-{end}"}
+                    ) as response:
+                        response.raise_for_status()
+                        if response.status_code == 206:
+                            length, response_total = _range_lengths(response, downloaded, end)
+                            if total is not None and total != response_total:
+                                raise RuntimeError("Bilibili CDN changed the length of the stream")
+                            total = response_total
+                        elif response.status_code == 200 and downloaded == 0:
+                            length = int(response.headers.get("Content-Length", 0))
+                        else:
+                            raise RuntimeError("Bilibili CDN did not honor the byte range")
+                        received = 0
+                        for chunk in response.iter_raw(_CHUNK_SIZE):
+                            output.write(chunk)
+                            received += len(chunk)
+                        if not received or (length and received != length):
+                            raise RuntimeError(f"Incomplete download: {received}/{length} bytes")
+                        downloaded += received
+                        if response.status_code == 200:
+                            break
+    except Exception:
+        dest.unlink(missing_ok=True)
         raise
+    logger.info("Downloaded %s: %s bytes -> %s", title, f"{downloaded:,}", dest.name)
 
 
 def _try_download_with_backup(
@@ -101,21 +108,16 @@ def _try_download_with_backup(
     urls = list(dict.fromkeys(url for url in [primary_url, *(backup_urls or [])] if url))
     last_err: Exception | None = None
     for url in urls:
-        try:
-            _download_stream(url, dest, title, referer, cookie)
-            return
-        except (urllib.error.URLError, ssl.SSLError, http.client.HTTPException, httpx.HTTPError,
-                ConnectionError, TimeoutError, RuntimeError) as exc:
-            last_err = exc
-        # public_urlopen can also raise httpx errors while reading the body.
-        # A fresh request can recover transient TLS or incomplete-body failures.
-        # Keep the configured proxy and certificate verification in both clients.
-        try:
-            _download_stream_httpx(url, dest, referer, cookie)
-            return
-        except (httpx.HTTPError, RuntimeError) as exc:
-            last_err = exc
-            logger.warning("CDN transfer failed for %s (%s)", title, type(exc).__name__)
+        for _ in range(2):
+            try:
+                _download_stream(url, dest, title, referer, cookie)
+                return
+            except (httpx.TransportError, RuntimeError) as exc:
+                last_err = exc
+            except httpx.HTTPStatusError as exc:
+                last_err = exc
+                break
+        logger.warning("CDN transfer failed for %s (%s)", title, type(last_err).__name__)
     raise DownloadError(
         f"All {len(urls)} download URLs failed for {title}. Last error: {last_err}"
     ) from last_err
@@ -123,27 +125,6 @@ def _try_download_with_backup(
 
 class DownloadError(RuntimeError):
     """All media transfer attempts failed."""
-
-
-def _download_stream_httpx(url: str, dest: Path, referer: str, cookie: str) -> None:
-    headers = {**_HEADERS, "Referer": referer, "Accept-Encoding": "identity"}
-    if cookie:
-        headers["Cookie"] = cookie
-    try:
-        with httpx.Client(**httpx_client_kwargs(url), timeout=60, follow_redirects=True) as client:
-            with client.stream("GET", url, headers=headers) as response:
-                response.raise_for_status()
-                total = int(response.headers.get("Content-Length", 0))
-                downloaded = 0
-                with dest.open("wb") as output:
-                    for chunk in response.iter_bytes(_CHUNK_SIZE):
-                        output.write(chunk)
-                        downloaded += len(chunk)
-                if not downloaded or (total and downloaded < total):
-                    raise RuntimeError(f"Incomplete download: {downloaded}/{total} bytes")
-    except Exception:
-        dest.unlink(missing_ok=True)
-        raise
 
 
 def _download_media(play_data: dict, qn: int, output_dir: Path, title: str,

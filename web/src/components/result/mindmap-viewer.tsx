@@ -281,9 +281,17 @@ export function MindmapViewer({ markdown, fillContainer, title, onFitReady, chap
         // d3-zoom reads SVGAnimatedLength directly. Numeric presentation
         // attributes keep that lookup resolvable when the canvas itself is
         // sized responsively with Tailwind's percentage-based utilities.
-        const viewport = svgEl.getBoundingClientRect()
-        svgEl.setAttribute("width", String(Math.max(Math.round(viewport.width), 1)))
-        svgEl.setAttribute("height", String(Math.max(Math.round(viewport.height), 1)))
+        const syncCanvasSize = () => {
+          const viewport = svgEl.getBoundingClientRect()
+          const width = String(Math.round(viewport.width))
+          const height = String(Math.round(viewport.height))
+          if (width === "0" || height === "0") return false
+          if (svgEl.getAttribute("width") === width && svgEl.getAttribute("height") === height) return false
+          svgEl.setAttribute("width", width)
+          svgEl.setAttribute("height", height)
+          return true
+        }
+        syncCanvasSize()
 
         const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches
         ref.current = Markmap.create(
@@ -369,7 +377,8 @@ export function MindmapViewer({ markdown, fillContainer, title, onFitReady, chap
                 tip = document.createElementNS("http://www.w3.org/2000/svg", "title")
                 group.prepend(tip)
               }
-              tip.textContent = `跳到 ${formatDuration(start)}`
+              const label = `跳到 ${formatDuration(start)}`
+              if (tip.textContent !== label) tip.textContent = label
             } else {
               tip?.remove()
             }
@@ -384,6 +393,11 @@ export function MindmapViewer({ markdown, fillContainer, title, onFitReady, chap
         markChapters()
         ;(svgEl as SVGSVGElement & { __mppMarkChapters?: () => void }).__mppMarkChapters = markChapters
 
+        const resizeObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
+          if (syncCanvasSize()) void ref.current?.fit?.()
+        })
+        resizeObserver?.observe(svgEl)
+
         const destroy = ref.current.destroy?.bind(ref.current)
         const selection = ref.current.svg as {
           interrupt: () => unknown
@@ -391,6 +405,7 @@ export function MindmapViewer({ markdown, fillContainer, title, onFitReady, chap
         }
         ref.current.destroy = () => {
           observer.disconnect()
+          resizeObserver?.disconnect()
           cancelAnimationFrame(frame)
           svgEl.removeEventListener("click", handleLabelClick)
           selection.interrupt()
@@ -484,7 +499,7 @@ export function MindmapViewer({ markdown, fillContainer, title, onFitReady, chap
 
   const MarkdownPane = (
     <ScrollArea className="h-full w-full">
-      <article className="prose prose-sm dark:prose-invert max-w-none px-4 py-3">
+      <article className="prose prose-sm dark:prose-invert mx-auto max-w-[76ch] px-4 pb-3 pt-11">
         <MarkdownRenderer>{readingMarkdown}</MarkdownRenderer>
       </article>
     </ScrollArea>

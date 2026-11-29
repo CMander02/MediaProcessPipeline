@@ -9,10 +9,12 @@ import sys
 import tempfile
 import time
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 import httpx
+from filelock import AsyncFileLock, Timeout
 from pydantic import BaseModel, Field
 
 from app.core.atomic_file import atomic_write_text
@@ -29,6 +31,7 @@ _SEMVER = re.compile(
 )
 _ASSET_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*")
 CACHE_SECONDS = 30 * 60
+DAILY_SECONDS = 24 * 60 * 60
 
 
 class UpdateError(ValueError):
@@ -165,6 +168,12 @@ class UpdateContext:
         key = hashlib.sha256(self.repo.encode("utf-8")).hexdigest()[:16]
         return self.root / f"release-cache-{key}.json"
 
+    @property
+    def daily_path(self) -> Path:
+        identity = f"{self.repo}/{sys.platform}/{platform.machine()}/{__version__}"
+        key = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
+        return self.root / f"daily-{key}.timestamp"
+
 
 class UpdateChecker:
     def __init__(self, *, transport: httpx.AsyncBaseTransport | None = None):
@@ -234,14 +243,18 @@ class UpdateChecker:
             pass
         return None
 
-    @uses_workspace
-    async def check(self, *, force: bool = False) -> dict:
+    @staticmethod
+    def _validate_current_version() -> None:
         try:
             _version(__version__)
         except ValueError as exc:
             raise UpdateError(
                 "当前程序版本号无法进行语义化版本比较，请前往 GitHub Release 查看更新", 503
             ) from exc
+
+    @uses_workspace
+    async def check(self, *, force: bool = False) -> dict:
+        self._validate_current_version()
         async with self._lock:
             release = await self._release(self._context(), force=force)
         recommended = recommended_asset_names(release, sys.platform, platform.machine())
@@ -263,42 +276,99 @@ class UpdateChecker:
             ],
         }
 
+    @staticmethod
+    def _download_lock(context: UpdateContext) -> AsyncFileLock:
+        return AsyncFileLock(context.root / "download.lock", timeout=60, run_in_executor=False)
+
     @uses_workspace
     async def download(self, asset_name: str | None = None) -> dict:
-        async with self._lock:
-            context = self._context()
-            release = await self._release(context)
-            recommended = recommended_asset_names(release, sys.platform, platform.machine())
-            selected_name = asset_name or next(iter(recommended), "")
-            assets = {asset.name: asset for asset in release.assets}
-            if selected_name not in assets or selected_name == "SHA256SUMS.txt":
-                raise UpdateError("Release 中没有匹配的更新包，请前往 GitHub Release 下载", 400)
-            if "SHA256SUMS.txt" not in assets:
-                raise UpdateError("Release 缺少 SHA256SUMS.txt，无法校验更新包")
-            folder = context.root / release.tag_name.removeprefix("v")
-            await run_in_thread(folder.mkdir, parents=True, exist_ok=True)
-            if folder.is_symlink() or folder.resolve().parent != context.root.resolve():
-                raise UpdateError("更新下载目录超出资料库临时目录", 400)
-            try:
-                async with self._client() as client:
-                    response = await client.get(assets["SHA256SUMS.txt"].browser_download_url)
-                    response.raise_for_status()
-                    expected = parse_checksums(response.text).get(selected_name)
-                    if not expected:
-                        raise UpdateError("SHA256SUMS.txt 未列出所选更新包")
-                    await run_in_thread(atomic_write_text, folder / "SHA256SUMS.txt", response.text)
-                    path = folder / selected_name
-                    if path.is_symlink():
-                        path.unlink()
-                    if path.is_file() and await run_in_thread(_file_sha256, path) == expected:
-                        return self._download_result(path, expected, release)
-                    path.unlink(missing_ok=True)
-                    await self._download_asset(client, assets[selected_name], path, expected)
-            except httpx.RequestError as exc:
-                raise UpdateError("无法下载 GitHub 更新包，请检查网络连接与代理设置", 503) from exc
-            except httpx.HTTPStatusError as exc:
-                raise UpdateError(f"GitHub 更新包下载返回 HTTP {exc.response.status_code}") from exc
-            return self._download_result(path, expected, release)
+        context = self._context()
+        try:
+            async with self._lock, self._download_lock(context):
+                release = await self._release(context)
+                result, _ = await self._download(context, release, asset_name)
+                return result
+        except Timeout as exc:
+            raise UpdateError("另一进程正在下载更新包，请稍后重试", 503) from exc
+
+    @uses_workspace
+    async def auto_download(self, *, force: bool = False, daily: bool = False) -> dict:
+        self._validate_current_version()
+        context = self._context()
+        try:
+            async with self._lock, self._download_lock(context):
+                now = time.time()
+                if not force:
+                    last_run = await run_in_thread(self._last_daily_run, context)
+                    next_check = self._next_check(now, last_run, daily=daily)
+                    if now < next_check:
+                        return {"status": "skipped", "next_check_at": next_check}
+
+                release = await self._release(context, force=force)
+                result = {
+                    "status": "up_to_date",
+                    "current_version": __version__,
+                    "latest_version": release.tag_name.removeprefix("v"),
+                    "release_url": release.html_url,
+                }
+                if version_is_newer(release.tag_name, __version__):
+                    download, reused = await self._download(context, release)
+                    result.update(download, status="already_downloaded" if reused else "downloaded")
+                await run_in_thread(atomic_write_text, context.daily_path, str(now))
+                return result
+        except Timeout as exc:
+            raise UpdateError("另一进程正在下载更新包，请稍后重试", 503) from exc
+
+    @staticmethod
+    def _next_check(now: float, last_run: float | None, *, daily: bool) -> float:
+        if last_run is None or not 0 < last_run <= now:
+            return now
+        if daily:
+            day = datetime.fromtimestamp(last_run).date()
+            return datetime.combine(day + timedelta(days=1), datetime.min.time()).timestamp()
+        return last_run + DAILY_SECONDS
+
+    @staticmethod
+    def _last_daily_run(context: UpdateContext) -> float | None:
+        try:
+            return float(context.daily_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+
+    async def _download(
+        self, context: UpdateContext, release: Release, asset_name: str | None = None
+    ) -> tuple[dict, bool]:
+        recommended = recommended_asset_names(release, sys.platform, platform.machine())
+        selected_name = asset_name or next(iter(recommended), "")
+        assets = {asset.name: asset for asset in release.assets}
+        if selected_name not in assets or selected_name == "SHA256SUMS.txt":
+            raise UpdateError("Release 中没有匹配的更新包，请前往 GitHub Release 下载", 400)
+        if "SHA256SUMS.txt" not in assets:
+            raise UpdateError("Release 缺少 SHA256SUMS.txt，无法校验更新包")
+        folder = context.root / release.tag_name.removeprefix("v")
+        await run_in_thread(folder.mkdir, parents=True, exist_ok=True)
+        if folder.is_symlink() or folder.resolve().parent != context.root.resolve():
+            raise UpdateError("更新下载目录超出资料库临时目录", 400)
+        try:
+            async with self._client() as client:
+                response = await client.get(assets["SHA256SUMS.txt"].browser_download_url)
+                response.raise_for_status()
+                expected = parse_checksums(response.text).get(selected_name)
+                if not expected:
+                    raise UpdateError("SHA256SUMS.txt 未列出所选更新包")
+                await run_in_thread(atomic_write_text, folder / "SHA256SUMS.txt", response.text)
+                path = folder / selected_name
+                if path.is_symlink():
+                    path.unlink()
+                if path.is_file() and await run_in_thread(_file_sha256, path) == expected:
+                    return self._download_result(path, expected, release), True
+                path.unlink(missing_ok=True)
+                await self._download_asset(client, assets[selected_name], path, expected)
+        except httpx.RequestError as exc:
+            raise UpdateError("无法下载 GitHub 更新包，请检查网络连接与代理设置", 503) from exc
+        except httpx.HTTPStatusError as exc:
+            raise UpdateError(f"GitHub 更新包下载返回 HTTP {exc.response.status_code}") from exc
+        return self._download_result(path, expected, release), False
 
     @staticmethod
     async def _download_asset(

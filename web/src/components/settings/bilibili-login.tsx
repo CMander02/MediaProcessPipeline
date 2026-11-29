@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react"
-import { Button } from "@/components/ui/button"
+import { SettingsButton as Button } from "@/components/settings/read-only-controls"
 import { api } from "@/lib/api"
 
 export function BilibiliLogin({ onSuccess }: { onSuccess: () => Promise<void> }) {

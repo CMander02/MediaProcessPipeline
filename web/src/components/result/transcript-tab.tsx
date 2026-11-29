@@ -383,7 +383,10 @@ export function TranscriptTab({
   const handleTocSeek = useCallback((seconds: number) => {
     const timeMs = Math.max(0, Math.round(seconds * 1000))
     const targetIndex = Math.min(firstLineFrom(subtitles, timeMs), subtitles.length - 1)
-    if (targetIndex >= 0) window.setTimeout(() => scrollToSegment(targetIndex), 0)
+    if (targetIndex >= 0) {
+      setReadingIndex(targetIndex)
+      window.setTimeout(() => scrollToSegment(targetIndex), 0)
+    }
     onTocSeek?.(timeMs)
   }, [onTocSeek, scrollToSegment, subtitles])
 

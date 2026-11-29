@@ -102,3 +102,9 @@ def test_legacy_metadata_only_library_uses_existing_root(tmp_path):
     (directory / "metadata.json").write_text("{}", encoding="utf-8")
     assert get_workspace_paths(tmp_path).archives == tmp_path
     assert not (tmp_path / LAYOUT_FILE).exists()
+
+@pytest.mark.parametrize("version, directory", [(1, ".cache"), (2, "tmp")])
+def test_browser_image_cache_directory(tmp_path, version, directory):
+    assert WorkspacePaths(tmp_path, version).temporary("browser_image_cache") == (
+        tmp_path / directory / "browser_image_cache"
+    )

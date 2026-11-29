@@ -2,7 +2,12 @@ import { Children, isValidElement, useContext, useEffect, useRef, useState, type
 import { HugeiconsIcon } from "@hugeicons/react"
 import { FolderOpenIcon, Tick02Icon } from "@hugeicons/core-free-icons"
 
-import { Button } from "@/components/ui/button"
+import { SettingsButton as Button } from "./read-only-controls"
+import { SettingsReadOnly } from "./read-only"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
+import { AppAccessContext } from "@/hooks/use-app-access-context"
+import { PathBrowser } from "./path-browser"
+import { parentOf } from "./path-parent"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
@@ -43,17 +48,18 @@ export function OptionSelect({
   className?: string
   "aria-label"?: string
 }) {
+  const readOnly = useContext(SettingsReadOnly)
   const encode = (raw: string) => (raw === "" ? EMPTY_OPTION : raw)
   return (
     <Select
       value={encode(String(value))}
       onValueChange={(next) => onValueChange(next === EMPTY_OPTION ? "" : next)}
-      disabled={disabled}
+      disabled={readOnly || disabled}
     >
-      <SelectTrigger id={id} aria-label={ariaLabel} className={cn("min-w-28 max-w-full", className)}>
+      <SelectTrigger id={id} aria-label={ariaLabel} className={cn("min-w-0 max-w-full *:data-[slot=select-value]:block! *:data-[slot=select-value]:min-w-0 *:data-[slot=select-value]:truncate", className)}>
         <SelectValue />
       </SelectTrigger>
-      <SelectContent>
+      <SelectContent position="popper" align="start" className="max-w-(--radix-select-content-available-width)">
         {optionItems(children).map((item) => (
           <SelectItem key={item.value} value={encode(item.value)}>{item.label}</SelectItem>
         ))}
@@ -124,6 +130,7 @@ function ProxySettingEditor({
   saved,
   inheritFrom,
 }: ProxySettingProps) {
+  const readOnly = useContext(SettingsReadOnly)
   const persistedMode = proxyMode(value)
   const [mode, setMode] = useState<ProxyMode>(persistedMode)
   const [customValue, setCustomValue] = useState(persistedMode === "custom" ? value : "")
@@ -142,7 +149,7 @@ function ProxySettingEditor({
   return (
     <div className="space-y-2">
       <div className="flex items-center gap-3">
-        <Label className="w-24 shrink-0 text-sm text-muted-foreground">{label}</Label>
+        <Label className="settings-label">{label}</Label>
         <OptionSelect aria-label={`${String(label)}模式`} value={mode} onValueChange={(next) => saveMode(next as ProxyMode)}>
           <option value="system">{inheritFrom ? `跟随全局（${describeProxy(inheritFrom.value)}）` : "系统代理"}</option>
           <option value="none">无代理</option>
@@ -154,20 +161,21 @@ function ProxySettingEditor({
         )}
       </div>
       {mode === "custom" && (
-        <div className="flex items-center gap-3 pl-[6.75rem]">
-          <Input
+        <div className="flex items-center gap-3 settings-indent">
+          {readOnly ? <ReadOnlyValue value={customValue} /> : <Input
             aria-label={`${String(label)}地址`}
             value={customValue}
+            title={customValue}
             onChange={(event) => setCustomValue(event.target.value)}
             onBlur={saveCustom}
             onKeyDown={(event) => event.key === "Enter" && saveCustom()}
             className="h-8 flex-1 text-sm"
             autoComplete="off"
             placeholder="http://localhost:7897"
-          />
+          />}
         </div>
       )}
-      <p className="pl-[6.75rem] text-xs text-muted-foreground">
+      <p className="settings-indent text-xs text-muted-foreground">
         {inheritFrom
           ? `全局代理在「${inheritFrom.where}」里设置；选「无代理」或「自定义」只改这里。`
           : "系统代理读取环境变量和操作系统设置；自定义地址支持 HTTP、HTTPS 和 SOCKS。"}
@@ -187,16 +195,18 @@ export function DeviceChoice({
   labels?: Record<DeviceValue, string>
   options?: DeviceValue[]
 }) {
+  const readOnly = useContext(SettingsReadOnly)
   const fallback = options[0] ?? "cuda"
   const current: DeviceValue = options.includes(value as DeviceValue) ? value as DeviceValue : fallback
   return (
     <div className="flex items-center gap-3">
-      <Label className="w-24 shrink-0 text-sm text-muted-foreground">设备</Label>
+      <Label className="settings-label">设备</Label>
       <div className="flex items-center gap-1">
         {options.map((device) => (
           <button
             key={device}
             type="button"
+            disabled={readOnly}
             onClick={() => onChange(device)}
             className={[
               "h-8 px-3 text-sm transition-colors",
@@ -260,6 +270,8 @@ function SaveStatus({
   canUndo: boolean
   onUndo: () => void
 }) {
+  const readOnly = useContext(SettingsReadOnly)
+  if (readOnly) return null
   if (saving) return <span className="shrink-0 text-xs text-muted-foreground">保存中…</span>
   if (!change) return null
   return (
@@ -277,16 +289,19 @@ function SaveStatus({
 
 function FieldError({ error }: { error?: string }) {
   if (!error) return null
-  return <p className="pl-[6.75rem] text-xs text-destructive">没保存上：{error}</p>
+  return <p className="settings-indent text-xs text-destructive">没保存上：{error}</p>
 }
 
 /** Commits a text field on blur or Enter when it changed; Esc puts the saved value back. */
 function useCommittedText(value: string, onCommit: (next: string) => void) {
-  const [text, setText] = useState(value)
-  const committed = useRef(value)
+  const [draft, setDraft] = useState({ savedValue: value, text: value })
+  const committed = useRef<{ savedValue: string; text: string } | null>(null)
+  if (draft.savedValue !== value) setDraft({ savedValue: value, text: value })
+  const text = draft.savedValue === value ? draft.text : value
+  const setText = (next: string) => setDraft({ savedValue: value, text: next })
   const commit = () => {
-    if (text === value || text === committed.current) return
-    committed.current = text
+    if (text === value || (committed.current?.savedValue === value && committed.current.text === text)) return
+    committed.current = { savedValue: value, text }
     onCommit(text)
   }
   return {
@@ -311,7 +326,7 @@ export function PathPickerRow(props: PathPickerRowProps) {
   return (
     <div className="space-y-1">
       <PathPickerRowEditor
-        key={`${props.settingKey}:${props.value}`}
+        key={props.settingKey}
         {...props}
         onCommit={(next) => void field.save(next)}
         status={<SaveStatus saving={Boolean(props.saving[props.settingKey])} change={field.change} canUndo onUndo={field.undo} />}
@@ -332,31 +347,89 @@ function PathPickerRowEditor({
 }: PathPickerRowProps & { onCommit: (next: string) => void; status: ReactNode }) {
   const { text, setText, inputProps } = useCommittedText(value, onCommit)
 
-  const pickDirectory = () => {
-    const manual = window.prompt(title ?? "输入文件夹路径", text)
-    if (manual !== null && manual !== value) {
-      setText(manual)
-      onCommit(manual)
+  const readOnly = useContext(SettingsReadOnly)
+  const capabilities = useContext(AppAccessContext)?.capabilities
+  const [open, setOpen] = useState(false)
+  const [browsing, setBrowsing] = useState("")
+  const [target, setTarget] = useState("")
+  const kind = pickerLabel === "选择文件" ? "file" : pickerLabel === "选择路径" ? "path" : "directory"
+
+  const changeOpen = (next: boolean) => {
+    if (next) {
+      setTarget(text)
+      setBrowsing(kind === "directory" ? text : parentOf(text))
     }
+    setOpen(next)
+  }
+
+  const confirm = () => {
+    const chosen = target.trim()
+    if (chosen && chosen !== value) {
+      setText(chosen)
+      onCommit(chosen)
+    }
+    setOpen(false)
   }
 
   return (
-    <div className="flex items-center gap-3">
-      <Label className="w-24 shrink-0 text-sm text-muted-foreground">{label}</Label>
-      <Input
-        {...inputProps}
-        aria-label={typeof label === "string" ? label : undefined}
-        className="h-8 flex-1 text-sm"
-        autoComplete="off"
-        placeholder={placeholder}
-      />
-      <Button size="sm" variant="ghost" onClick={pickDirectory} className="h-8 gap-1.5 px-2">
-        <HugeiconsIcon icon={FolderOpenIcon} className="h-3.5 w-3.5" />
-        {pickerLabel}
-      </Button>
-      {status}
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <Label className="settings-label max-sm:w-full">{label}</Label>
+      {readOnly ? <ReadOnlyValue value={value} /> : (
+        <>
+          <Input
+            {...inputProps}
+            aria-label={typeof label === "string" ? label : undefined}
+            className="h-8 min-w-0 flex-1 text-sm"
+            autoComplete="off"
+            placeholder={placeholder}
+            title={text}
+          />
+          <Dialog open={open} onOpenChange={changeOpen}>
+            <DialogTrigger asChild>
+              <Button type="button" size="sm" variant="ghost" className="min-h-9 gap-1.5 px-2">
+                <HugeiconsIcon icon={FolderOpenIcon} className="size-3.5" />
+                {pickerLabel}
+              </Button>
+            </DialogTrigger>
+            <DialogContent className="max-h-[calc(100dvh-1rem)] overflow-y-auto sm:max-w-xl">
+              <DialogHeader>
+                <DialogTitle>{title ?? pickerLabel}</DialogTitle>
+                <DialogDescription>输入后端所在设备上的完整路径，或从可浏览的位置选择。</DialogDescription>
+              </DialogHeader>
+              {capabilities?.filesystem_browse !== false && (
+                <PathBrowser
+                  key={browsing}
+                  path={browsing}
+                  mode={kind === "directory" ? "directory" : "all"}
+                  selected={target}
+                  onOpen={(path) => {
+                    setBrowsing(path)
+                    if (kind !== "file" && path) setTarget(path)
+                  }}
+                  onSelect={setTarget}
+                />
+              )}
+              <div className="space-y-1.5">
+                <Label htmlFor="settings-picker-target">路径</Label>
+                <Input id="settings-picker-target" value={target} title={target} autoComplete="off"
+                  onChange={(event) => setTarget(event.target.value)}
+                  onKeyDown={(event) => { if (event.key === "Enter" && target.trim()) confirm() }} />
+              </div>
+              <DialogFooter>
+                <Button type="button" variant="ghost" className="min-h-9" onClick={() => setOpen(false)}>取消</Button>
+                <Button type="button" className="min-h-9" disabled={!target.trim()} onClick={confirm}>使用此路径</Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+          {status}
+        </>
+      )}
     </div>
   )
+}
+
+function ReadOnlyValue({ value }: { value: string }) {
+  return <span title={value} className="min-w-0 flex-1 select-text whitespace-pre-wrap wrap-anywhere text-sm">{value || "未设置"}</span>
 }
 
 export function SettingRow(props: SettingRowProps) {
@@ -392,19 +465,22 @@ function SettingRowEditor({
   onCommit,
   status,
 }: SettingRowProps & { onCommit: (next: string) => void; status: ReactNode }) {
-  const { inputProps } = useCommittedText(value, onCommit)
+  const readOnly = useContext(SettingsReadOnly)
+  const { text, inputProps } = useCommittedText(value, onCommit)
 
   return (
-    <div className="flex items-center gap-3">
-      <Label className="w-24 shrink-0 text-sm text-muted-foreground">{label}</Label>
-      <Input
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <Label className="settings-label max-sm:w-full">{label}</Label>
+      {readOnly && !masked ? <ReadOnlyValue value={value} /> : <Input
         {...inputProps}
+        readOnly={readOnly}
+        title={masked ? undefined : text}
         type={masked ? "password" : "text"}
         aria-label={typeof label === "string" ? label : undefined}
-        className={cn("h-8 text-sm", short || unit ? "w-28 flex-none" : "flex-1")}
+        className={cn("h-8 min-w-0 text-sm", short || unit ? "w-28 flex-none" : "basis-20 flex-1")}
         autoComplete="off"
         placeholder={placeholder}
-      />
+      />}
       {unit && <span className="text-sm text-muted-foreground">{unit}</span>}
       {status}
     </div>

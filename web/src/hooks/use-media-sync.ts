@@ -94,11 +94,11 @@ export function useMediaSync({ subtitles, initialTime, onTimeUpdate }: UseMediaS
 
   const seekTo = useCallback((timeMs: number) => {
     const seconds = timeMs / 1000
-    if (mediaRef.current) {
-      mediaRef.current.currentTime = seconds
-    } else {
-      setCurrentTime(seconds)
-    }
+    const media = mediaRef.current
+    if (media) media.currentTime = seconds
+    const position = media?.currentTime ?? seconds
+    currentTimeRef.current = position
+    setCurrentTime(position)
     // Re-enable auto-scroll on explicit seek
     setAutoScroll(true)
   }, [])

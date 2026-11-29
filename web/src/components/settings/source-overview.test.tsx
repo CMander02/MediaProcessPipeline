@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
+import "@testing-library/jest-dom/vitest"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { SourceOverview } from "@/components/settings/source-overview"
+import { SourceOverview, SourceStatusDot } from "@/components/settings/source-overview"
 import type { Settings } from "@/lib/api"
 
 afterEach(cleanup)
@@ -61,5 +62,18 @@ describe("source overview", () => {
 
     tiles({ logged_in: false, message: "未配置 Bilibili cookie（settings 或 BBDown.data）" })
     expect(stateOf("哔哩哔哩")).toBe("未登录")
+  })
+})
+
+describe("source sidebar status", () => {
+  it("uses neutral for missing credentials, green for configured accounts and amber for expired credentials", () => {
+    const base = { bilibili: { logged_in: false }, twitter: null, xiaohongshu: null }
+    const { rerender } = render(<SourceStatusDot {...base} settings={settings({})} />)
+    expect(screen.getByRole("img", { name: "未检测到已配置的平台凭据" })).toHaveClass("bg-muted-foreground/40")
+    const configured = settings({ youtube_cookies_browser: "firefox" })
+    rerender(<SourceStatusDot {...base} settings={configured} />)
+    expect(screen.getByRole("img", { name: "有平台已登录或已配置" })).toHaveClass("bg-emerald-500")
+    rerender(<SourceStatusDot {...base} settings={configured} bilibili={{ logged_in: false, message: "已过期" }} />)
+    expect(screen.getByRole("img", { name: "存在即将过期或失效的凭据" })).toHaveClass("bg-amber-500")
   })
 })

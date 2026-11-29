@@ -73,7 +73,7 @@ export function PageToolbar({ library }: PageToolbarProps) {
     <div className={className}>
       <HugeiconsIcon
         icon={Search01Icon}
-        className="absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+        className="absolute left-2.5 top-1/2 size-4 max-[360px]:left-1.5 max-[360px]:size-3.5 -translate-y-1/2 text-muted-foreground"
       />
       <Input
         value={library.search}
@@ -88,13 +88,14 @@ export function PageToolbar({ library }: PageToolbarProps) {
 
   return (
     <div className="min-w-0" role="search" aria-label="文件搜索与筛选">
-      <div className="flex min-w-0 items-center gap-2 md:hidden">
-        <LibraryScopeSwitch className="flex" />
-        {search("relative min-w-0 flex-1", "h-11 pl-9 text-sm")}
+      <div className="flex min-w-0 items-center gap-2 max-[360px]:flex-wrap md:hidden">
+        <LibraryScopeSwitch className="flex max-[360px]:[&_button]:px-1.5" />
+        {search("relative min-w-0 flex-1 max-[360px]:order-last max-[360px]:basis-full", "h-11 pl-8 pr-1 text-sm max-[360px]:pl-6")}
+        {active && <Button type="button" variant="ghost" className="size-10 shrink-0 p-0" onClick={library.resetFilters} aria-label="重置筛选" title="重置筛选"><HugeiconsIcon icon={Cancel01Icon} className="size-4" /></Button>}
         <Button
           type="button"
           variant="outline"
-          className="relative size-11 px-0"
+          className="relative size-11 shrink-0 px-0 max-[360px]:ml-auto"
           onClick={() => setMobileFiltersOpen(true)}
           aria-label={mobileCount > 0 ? `筛选，已启用 ${mobileCount} 项` : "筛选"}
         >
@@ -108,8 +109,12 @@ export function PageToolbar({ library }: PageToolbarProps) {
       </div>
 
       {/* Filters sit next to the page links and look like them; search follows. */}
-      <div className="hidden min-w-0 items-center gap-1.5 overflow-x-auto md:flex">
-        <Button variant="ghost" size="sm" className="h-8 shrink-0 min-[1400px]:hidden" onClick={() => setMobileFiltersOpen(true)} aria-label="筛选与排序"><HugeiconsIcon icon={FilterHorizontalIcon} className="size-4" /><span className="hidden lg:inline">筛选</span></Button>
+      <div className="hidden min-w-0 items-center gap-1.5 md:flex">
+        <Button variant="outline" size="sm" className="min-h-8 shrink-0 min-[1400px]:hidden" onClick={() => setMobileFiltersOpen(true)} aria-label={mobileCount ? `筛选与排序，已启用 ${mobileCount} 项` : "筛选与排序"}>
+          <HugeiconsIcon icon={FilterHorizontalIcon} className="size-4" />
+          筛选
+          {mobileCount > 0 && <span className="rounded-full bg-primary px-1.5 text-xs text-primary-foreground">{mobileCount}</span>}
+        </Button>
         <div className="hidden shrink-0 items-center gap-0.5 min-[1400px]:flex">
           <FacetFilter
             title="状态"
@@ -148,8 +153,7 @@ export function PageToolbar({ library }: PageToolbarProps) {
             counts={facets?.source}
           />
         </div>
-        {/* The search box gives way first when the title bar gets tight. */}
-        {search("relative w-28 min-w-20 min-[1400px]:w-44 min-[1700px]:w-64", "h-8 pl-8 text-[13px]")}
+        {search("relative w-full min-w-24 max-w-96 min-[1400px]:w-44 min-[1700px]:w-64", "h-8 pl-8 text-[13px]")}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button type="button" className={cn(titleBarButtonClass(false), "hidden min-[1400px]:flex data-[state=open]:bg-muted data-[state=open]:text-foreground")}>

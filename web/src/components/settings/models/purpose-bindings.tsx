@@ -1,3 +1,5 @@
+import { useContext } from "react"
+import { SettingsReadOnly } from "../read-only"
 import { Label } from "@/components/ui/label"
 import {
   Select,
@@ -19,6 +21,7 @@ import {
 import { CardLikeSection } from "./controls"
 
 export function PurposeModelBindings({ settings, updateSetting }: PurposeModelBindingsProps) {
+  const readOnly = useContext(SettingsReadOnly)
   const textOptions = buildProviderModelOptions(settings, "llm")
   const asrOptions = buildProviderModelOptions(settings, "asr")
   const visionOptions = buildProviderModelOptions(settings, "vision")
@@ -97,7 +100,7 @@ export function PurposeModelBindings({ settings, updateSetting }: PurposeModelBi
   }
 
   return (
-    <CardLikeSection title="模型用途">
+    <CardLikeSection title="各步骤的模型">
       <div className="mb-4 flex items-center justify-between gap-4 rounded-lg border border-border/70 p-3">
         <div className="space-y-1">
           <Label htmlFor="polish-concurrency">润色并发数</Label>
@@ -107,6 +110,7 @@ export function PurposeModelBindings({ settings, updateSetting }: PurposeModelBi
           </p>
         </div>
         <Select
+          disabled={readOnly}
           value={String(settings.llm_polish_concurrency ?? 4)}
           onValueChange={(value) => void updateSetting("llm_polish_concurrency", Number(value))}
         >
@@ -120,7 +124,7 @@ export function PurposeModelBindings({ settings, updateSetting }: PurposeModelBi
           </SelectContent>
         </Select>
       </div>
-      <div className="grid gap-3 lg:grid-cols-2">
+      <div className="grid min-w-0 max-w-full grid-cols-1 gap-3 lg:grid-cols-2">
         {bindings.map((binding) => (
           <PurposeBindingRow
             key={binding.key}
@@ -143,11 +147,12 @@ function PurposeBindingRow({
   value: string
   onChange: (value: string) => Promise<void>
 }) {
+  const readOnly = useContext(SettingsReadOnly)
   const hasSelectedValue = binding.options.some((option) => option.value === value)
   const selectedValue = hasSelectedValue ? value : ""
 
   return (
-    <div className="flex flex-col gap-2 rounded-lg border border-border/70 p-3">
+    <div className="flex min-w-0 max-w-full flex-col gap-2 overflow-hidden rounded-lg border border-border/70 p-3">
       <div className="flex flex-col gap-1">
         <Label className="text-sm font-medium">{binding.label}</Label>
         <p className="text-xs leading-5 text-muted-foreground">{binding.description}</p>
@@ -155,12 +160,12 @@ function PurposeBindingRow({
       <Select
         value={selectedValue}
         onValueChange={(nextValue) => void onChange(nextValue)}
-        disabled={binding.options.length === 0}
+        disabled={readOnly || binding.options.length === 0}
       >
-        <SelectTrigger className="w-full" aria-label={binding.label}>
+        <SelectTrigger className="w-full min-w-0 max-w-full overflow-hidden *:data-[slot=select-value]:block! *:data-[slot=select-value]:min-w-0 *:data-[slot=select-value]:truncate" aria-label={binding.label}>
           <SelectValue placeholder={binding.options.length === 0 ? "无可用模型" : value ? "已选模型不可用，请重新选择" : "请选择模型"} />
         </SelectTrigger>
-        <SelectContent position="popper" align="start">
+        <SelectContent position="popper" align="start" className="max-w-(--radix-select-content-available-width)">
           <SelectGroup>
             {binding.options.map((option) => (
               <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>

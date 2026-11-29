@@ -119,11 +119,11 @@ export function FolderCard({ folder, onOpen }: { folder: LibraryFolder; onOpen: 
               </span>
             </span>
           </button>
-          <div className="absolute right-1.5 top-2.5 z-10 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100 max-md:opacity-100">
+          <div className="absolute right-1.5 top-2.5 z-10 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100 max-md:opacity-100 [@media(hover:none)]:opacity-100">
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <button type="button" aria-label={`${folder.name} 更多操作`}
-                  className="flex size-6 items-center justify-center rounded bg-background/95 shadow-sm hover:bg-background">
+                  className="flex size-6 items-center justify-center rounded bg-background/95 shadow-sm hover:bg-background max-md:size-10 [@media(hover:none)]:size-10">
                   <HugeiconsIcon icon={MoreHorizontalIcon} className="size-4" />
                 </button>
               </DropdownMenuTrigger>
@@ -134,15 +134,17 @@ export function FolderCard({ folder, onOpen }: { folder: LibraryFolder; onOpen: 
       </ContextMenuTrigger>
       <ContextMenuContent>{menu("context")}</ContextMenuContent>
     </ContextMenu>
-    <div data-archive-info className="flex flex-col px-0.5 pt-[3px]">
-      <button type="button" onClick={onOpen} className="min-h-[2lh] w-full text-left text-[13px] font-medium leading-[1.2] transition-colors group-hover:text-primary">
-        <span className="line-clamp-2">{folder.name}</span>
-      </button>
-      <div className="flex h-3.5 min-w-0 items-center gap-1.5 overflow-hidden text-[11px] leading-none text-muted-foreground">
+    <div data-archive-info className="flex flex-col px-0.5 pt-[3px] max-md:pt-1.5">
+      <h3 className="text-[0.8125rem] font-medium leading-[1.2] max-md:text-sm max-md:leading-[1.45]">
+        <button type="button" onClick={onOpen} className="block min-h-[2lh] w-full text-left transition-colors group-hover:text-primary">
+          <span className="line-clamp-2">{folder.name}</span>
+        </button>
+      </h3>
+      <div className="flex min-h-[max(1rem,1lh)] min-w-0 items-center gap-1.5 overflow-hidden text-[0.6875rem] leading-tight text-muted-foreground max-md:min-h-5 max-md:text-xs max-[360px]:gap-1">
         <span className={cn("shrink-0 rounded px-1 py-px", folder.collection ? "bg-primary/10 text-primary" : "bg-muted text-foreground/75")}>{kind}</span>
         {folder.collection?.owner_name && folder.collection.owner_name !== folder.name && <span className="min-w-0 truncate" title={folder.collection.owner_name}>{folder.collection.owner_name}</span>}
         <span className="shrink-0 tabular-nums">{folder.count} 项</span>
-        {updated && <span className="ml-auto shrink-0 tabular-nums" title="最近处理时间">{updated}</span>}
+        {updated && <span className="ml-auto min-w-0 truncate tabular-nums" title="最近处理时间">{updated}</span>}
       </div>
     </div>
     {batch.dialogs}

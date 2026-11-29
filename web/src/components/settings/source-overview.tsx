@@ -21,12 +21,12 @@ function bilibiliState(status: BilibiliAuthStatus | null): SourceState {
   if (status.message?.includes("过期")) return { label: "已过期", tone: "warn" }
   // A saved cookie with an expiry date that the site no longer accepts
   if (status.expires) return { label: "登录已失效", tone: "warn" }
-  return { label: "未登录", tone: "warn" }
+  return { label: "未登录", tone: "quiet" }
 }
 
 function youtubeState(settings: Settings): SourceState {
   const configured = String(settings.youtube_cookies_file ?? "").trim() || String(settings.youtube_cookies_browser ?? "").trim()
-  return configured ? { label: "已配置 cookies", tone: "ok" } : { label: "未提供 cookies", tone: "warn" }
+  return configured ? { label: "已配置 cookies", tone: "ok" } : { label: "未提供 cookies", tone: "quiet" }
 }
 
 function twitterState(status: TwitterAuthStatus | null): SourceState {
@@ -48,6 +48,22 @@ const DOT: Record<Tone, string> = {
   quiet: "bg-muted-foreground/40",
 }
 
+type SourceAuth = {
+  settings: Settings
+  bilibili: BilibiliAuthStatus | null
+  twitter: TwitterAuthStatus | null
+  xiaohongshu: XiaohongshuAuthStatus | null
+}
+
+export function SourceStatusDot({ settings, bilibili, twitter, xiaohongshu }: SourceAuth) {
+  const states = [bilibiliState(bilibili), youtubeState(settings), twitterState(twitter), xiaohongshuState(xiaohongshu)]
+  const tone = states.some((state) => state.tone === "warn") ? "warn"
+    : states.some((state) => state.tone === "ok") ? "ok" : "quiet"
+  const label = tone === "warn" ? "存在即将过期或失效的凭据"
+    : tone === "ok" ? "有平台已登录或已配置" : "未检测到已配置的平台凭据"
+  return <span role="img" aria-label={label} className={cn("size-1.5 shrink-0 rounded-full", DOT[tone])} />
+}
+
 /** Every source's login state at a glance; a tile opens that source's settings below. */
 export function SourceOverview({
   settings,
@@ -55,13 +71,7 @@ export function SourceOverview({
   twitter,
   xiaohongshu,
   onOpen,
-}: {
-  settings: Settings
-  bilibili: BilibiliAuthStatus | null
-  twitter: TwitterAuthStatus | null
-  xiaohongshu: XiaohongshuAuthStatus | null
-  onOpen: (sectionId: string) => void
-}) {
+}: SourceAuth & { onOpen: (sectionId: string) => void }) {
   const sources: Array<{ id: string; title: string; state: SourceState }> = [
     { id: "bilibili", title: "哔哩哔哩", state: bilibiliState(bilibili) },
     { id: "youtube", title: "YouTube", state: youtubeState(settings) },

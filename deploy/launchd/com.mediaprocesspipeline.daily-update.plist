@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.mediaprocesspipeline.daily-update</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/absolute/path/MediaProcessPipeline/.venv/bin/python</string>
+    <string>-m</string>
+    <string>app.cli</string>
+    <string>--server</string>
+    <string>http://localhost:18000</string>
+    <string>--no-input</string>
+    <string>--json</string>
+    <string>update</string>
+    <string>auto-download</string>
+    <string>--daily</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>/absolute/path/MediaProcessPipeline/backend</string>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>4</integer>
+    <key>Minute</key>
+    <integer>0</integer>
+  </dict>
+</dict>
+</plist>

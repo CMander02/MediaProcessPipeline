@@ -73,7 +73,7 @@ export function MobileFilterSheet({ open, onOpenChange, library, facets }: Mobil
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className="bottom-0 left-0 top-auto max-h-[82dvh] w-full max-w-none translate-x-0 translate-y-0 grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden rounded-b-none rounded-t-2xl p-0 sm:max-w-none"
+        className="bottom-0 left-0 top-auto max-h-[82dvh] w-full max-w-none translate-x-0 translate-y-0 grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden rounded-b-none rounded-t-2xl p-0 sm:max-w-none md:bottom-auto md:left-1/2 md:top-1/2 md:max-w-2xl md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-xl"
         showCloseButton={false}
       >
         <DialogHeader className="border-b px-4 py-4 text-left">
@@ -81,7 +81,7 @@ export function MobileFilterSheet({ open, onOpenChange, library, facets }: Mobil
           <DialogDescription>每一组可以选多个，选择会立即生效。</DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-5 overflow-y-auto px-4 py-4">
+        <div className="grid min-h-0 gap-5 overflow-y-auto px-4 py-4 md:grid-cols-2">
           <section className="space-y-2" aria-labelledby="status-filter-title">
             <h3 id="status-filter-title" className="text-xs font-semibold text-muted-foreground">状态</h3>
             <div className="grid grid-cols-2 gap-2">
@@ -150,7 +150,7 @@ export function MobileFilterSheet({ open, onOpenChange, library, facets }: Mobil
           </section>
         </div>
 
-        <DialogFooter className="grid grid-cols-2 gap-2 border-t px-4 pb-[max(1rem,var(--mpp-safe-bottom))] pt-3">
+        <DialogFooter className="m-0 grid grid-cols-2 gap-2 border-t px-4 pb-[max(1rem,var(--mpp-safe-bottom))] pt-3">
           <Button
             variant="outline"
             className="h-11"

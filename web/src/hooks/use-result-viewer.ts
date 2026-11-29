@@ -123,9 +123,11 @@ export function useResultViewer({ archivePath, taskId: taskIdProp, startAt, embe
   // Media URL state — may change when source/ is deleted after completion
   const [mediaUrl, setMediaUrl] = useState<string | null>(null)
   const viewerGeneration = useRef(0)
+  const [generatedContentReady, setGeneratedContentReady] = useState(false)
 
   useEffect(() => {
     viewerGeneration.current += 1
+    setGeneratedContentReady(false)
     setArchive(null)
     setResolvedTaskId(taskIdProp !== undefined ? taskIdProp : undefined)
     setSummary(null)
@@ -523,6 +525,7 @@ export function useResultViewer({ archivePath, taskId: taskIdProp, startAt, embe
     ])
 
     if (generation !== viewerGeneration.current) return
+    setGeneratedContentReady(true)
     if (summaryMd) setSummary(summaryMd)
     if (mindmapMd) setMindmap(mindmapMd)
     if (mindmapJson) {
@@ -947,14 +950,14 @@ export function useResultViewer({ archivePath, taskId: taskIdProp, startAt, embe
     if (isLongArticle && activeTab !== "summary" && activeTab !== "mindmap") {
       setActiveTab("summary")
       updateActiveTab("summary")
-    } else if (isPureWebpage && activeTab === "transcript") {
+    } else if (isTextNote && activeTab === "transcript") {
       setActiveTab("summary")
       updateActiveTab("summary")
     } else if (!showSourceTab && activeTab === "source") {
       setActiveTab("summary")
       updateActiveTab("summary")
     }
-  }, [activeTab, isLongArticle, isPureWebpage, showSourceTab, updateActiveTab])
+  }, [activeTab, isLongArticle, isTextNote, showSourceTab, updateActiveTab])
 
   // Sync title from archive
   useEffect(() => {
@@ -1014,7 +1017,6 @@ export function useResultViewer({ archivePath, taskId: taskIdProp, startAt, embe
   const getTabContent = () => {
     if (activeTab === "summary") return { content: summary, suffix: "摘要", ext: "md" }
     if (activeTab === "source" && showSourceTab) return { content: noteText, suffix: sourceTabLabel, ext: "md" }
-    if (activeTab === "transcript" && isTextNote && !isPureWebpage) return { content: noteText, suffix: "正文", ext: "md" }
     if (activeTab === "transcript") {
       return {
         content: subtitles.length > 0 ? getTranscriptMarkdown() : null,
@@ -1234,6 +1236,7 @@ export function useResultViewer({ archivePath, taskId: taskIdProp, startAt, embe
     setActiveTab,
     updateActiveTab,
     showSourceTab,
+    generatedContentLoading: !generatedContentReady,
     isPureWebpage,
     isLongArticle,
     isPolished,

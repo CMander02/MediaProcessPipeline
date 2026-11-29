@@ -3,11 +3,11 @@ import { HugeiconsIcon } from "@hugeicons/react"
 import { ArrowDown01Icon, ArrowUp01Icon, Loading03Icon, Tick02Icon } from "@hugeicons/core-free-icons"
 
 import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
+import { SettingsButton as Button } from "@/components/settings/read-only-controls"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Label } from "@/components/ui/label"
 import { Separator } from "@/components/ui/separator"
-import { Switch } from "@/components/ui/switch"
+import { SettingsSwitch as Switch } from "@/components/settings/read-only-controls"
 import { api, type BilibiliAuthStatus, type Settings, type TwitterAuthStatus, type XiaohongshuAuthStatus } from "@/lib/api"
 import { BilibiliLogin } from "./bilibili-login"
 import { OptionSelect, ProxySetting, SettingRow } from "./setting-controls"
@@ -72,14 +72,14 @@ export function ZhihuCard({ settings, updateSetting, saving, saved }: ZhihuCardP
         </p>
 
         <div className="flex items-center gap-3">
-          <Label className="w-24 shrink-0 text-sm text-muted-foreground">浏览器兜底</Label>
+          <Label className="settings-label">浏览器兜底</Label>
           <OptionSelect aria-label="浏览器兜底" value={mode} onValueChange={(value) => updateSetting("zhihu_browser_mode", value)}>
             <option value="background">后台最小化</option>
             <option value="foreground">前台可见</option>
           </OptionSelect>
           {saving.zhihu_browser_mode && <span className="text-xs text-muted-foreground">保存中</span>}
           {saved.zhihu_browser_mode && (
-            <HugeiconsIcon icon={Tick02Icon} className="h-3.5 w-3.5 text-green-600" />
+            <HugeiconsIcon icon={Tick02Icon} className="h-3.5 w-3.5 text-emerald-500" />
           )}
         </div>
       </CardContent>
@@ -141,7 +141,7 @@ export function YoutubeCard({ settings, updateSetting, saving, saved }: YoutubeC
         />
 
         <div className="flex items-center gap-3">
-          <Label className="w-24 shrink-0 text-sm text-muted-foreground">浏览器</Label>
+          <Label className="settings-label">浏览器</Label>
           <OptionSelect aria-label="读取 cookies 的浏览器" value={browser} onValueChange={(value) => updateSetting("youtube_cookies_browser", value)}>
             {YOUTUBE_COOKIE_BROWSERS.map((item) => (
               <option key={item} value={item}>{item === "" ? "（不使用）" : item}</option>
@@ -388,7 +388,7 @@ export function XiaohongshuCard({ settings, updateSetting, saving, saved, onStat
                       type="button"
                       size="icon"
                       variant="ghost"
-                      className="h-7 w-7"
+                      className="size-9 md:size-7"
                       aria-label={`${item.label} 上移`}
                       disabled={index === 0 || savingOrder}
                       onClick={() => moveStrategy(index, -1)}
@@ -399,7 +399,7 @@ export function XiaohongshuCard({ settings, updateSetting, saving, saved, onStat
                       type="button"
                       size="icon"
                       variant="ghost"
-                      className="h-7 w-7"
+                      className="size-9 md:size-7"
                       aria-label={`${item.label} 下移`}
                       disabled={index === order.length - 1 || savingOrder}
                       onClick={() => moveStrategy(index, 1)}
@@ -699,7 +699,7 @@ export function BilibiliCard({ settings, updateSetting, saving, saved, onAuthCha
               <p className="text-xs font-medium text-muted-foreground">下载设置</p>
 
               <div className="flex items-center gap-3">
-                <Label className="w-24 shrink-0 text-sm text-muted-foreground">首选清晰度</Label>
+                <Label className="settings-label">首选清晰度</Label>
                 <OptionSelect
                   aria-label="首选清晰度"
                   value={String(loggedIn ? platformConfig.preferred_quality : 16)}
@@ -715,7 +715,7 @@ export function BilibiliCard({ settings, updateSetting, saving, saved, onAuthCha
                 )}
               </div>
               {!loggedIn && (
-                <p className="text-xs text-muted-foreground pl-[7.5rem]">（未登录时固定 360P）</p>
+                <p className="text-xs text-muted-foreground settings-indent">（未登录时固定 360P）</p>
               )}
 
               <div className="flex items-center justify-between">
@@ -735,7 +735,7 @@ export function BilibiliCard({ settings, updateSetting, saving, saved, onAuthCha
               <p className="text-xs font-medium text-muted-foreground">字幕下载与校验</p>
 
               <div className="flex items-center gap-3">
-                <Label className="w-24 shrink-0 text-sm text-muted-foreground">字幕引擎</Label>
+                <Label className="settings-label">字幕引擎</Label>
                 <OptionSelect
                   aria-label="字幕引擎"
                   value={platformConfig.subtitle_engine}
@@ -778,7 +778,7 @@ export function BilibiliCard({ settings, updateSetting, saving, saved, onAuthCha
               </div>
 
               <div className="flex items-center gap-3">
-                <Label className="w-24 shrink-0 text-sm text-muted-foreground">最低覆盖率</Label>
+                <Label className="settings-label">最低覆盖率</Label>
                 <OptionSelect
                   aria-label="最低覆盖率"
                   value={String(platformConfig.subtitle_min_coverage)}

@@ -61,7 +61,7 @@ export function CustomProfilesEditor({
   return (
     <div className="space-y-3">
       <div className="flex items-center gap-3">
-        <Label className="w-24 shrink-0 text-sm text-muted-foreground">配置</Label>
+        <Label className="settings-label">配置</Label>
         <OptionSelect aria-label="配置" value={activeProfile.id} onValueChange={(value) => void saveProfiles(profiles, value)}>
           {profiles.map((profile) => (
             <option key={profile.id} value={profile.id}>{profile.name || profile.id}</option>

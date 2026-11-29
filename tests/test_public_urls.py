@@ -258,6 +258,39 @@ def test_fake_ip_dns_uses_real_public_addresses(monkeypatch):
     assert resolved == ["www.bilibili.com"]
 
 
+@pytest.mark.parametrize("resolved_ip", ["8.8.4.4", "127.0.0.1"])
+def test_fake_ip_uses_secondary_resolver_after_tls_failure(monkeypatch, resolved_ip):
+    from app.core import network
+
+    monkeypatch.setattr(
+        socket, "getaddrinfo", lambda *args, **kwargs: [(0, 0, 0, "", ("198.18.0.12", 443))]
+    )
+    monkeypatch.setattr(public_urls, "_DNS_CACHE", {})
+    requests = []
+
+    def resolve(request):
+        record_type = request.url.params["type"]
+        requests.append((request.url.host, record_type))
+        if request.url.host == "1.1.1.1":
+            raise httpx.ConnectError("TLS EOF", request=request)
+        assert request.url.params["name"] == "media.example"
+        answers = [{"type": 1, "data": resolved_ip, "TTL": 60}] if record_type == "A" else []
+        return httpx.Response(200, json={"Status": 0, "Answer": answers})
+
+    monkeypatch.setattr(
+        network, "httpx_client_kwargs", lambda _: {"transport": httpx.MockTransport(resolve)}
+    )
+    url = "https://media.example/video"
+    if resolved_ip == "8.8.4.4":
+        assert public_urls.resolve_public_url(url)[2] == (resolved_ip,)
+        assert public_urls.resolve_public_url(url)[2] == (resolved_ip,)
+    else:
+        with pytest.raises(public_urls.UnsafeURLError, match="only to public addresses"):
+            public_urls.resolve_public_url(url)
+        assert not public_urls._DNS_CACHE
+    assert requests == [("1.1.1.1", "A"), ("8.8.8.8", "A"), ("8.8.8.8", "AAAA")]
+
+
 @pytest.mark.parametrize("results", [("198.18.0.12", "127.0.0.1"), ("127.0.0.1",)])
 def test_private_dns_never_uses_public_dns_fallback(monkeypatch, results):
     monkeypatch.setattr(

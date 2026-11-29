@@ -1,0 +1,11 @@
+[Unit]
+Description=Check and download MediaProcessPipeline updates
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=mpp
+Group=mpp
+WorkingDirectory=/opt/MediaProcessPipeline/backend
+ExecStart=/opt/MediaProcessPipeline/.venv/bin/python -m app.cli --server http://localhost:18000 --no-input --json update auto-download --daily

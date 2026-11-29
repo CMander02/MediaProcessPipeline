@@ -73,7 +73,7 @@ function VideoPlayer({
       fullscreenWeb: setupRef.current.mobile,
       autoOrientation: setupRef.current.mobile,
       playsInline: true,
-      poster: setupRef.current.poster,
+      ...(setupRef.current.poster ? { poster: setupRef.current.poster } : {}),
       // pip: true,  // 小窗 — 暂时关闭，未来可能加回
       setting: true,
       playbackRate: true,
@@ -187,8 +187,8 @@ function VideoPlayer({
   }, [src, bindMedia, subtitleSrt])
 
   return (
-    <div className={cn("w-full overflow-hidden bg-black", !mobile && "rounded-lg")}>
-      <div ref={containerRef} className="w-full aspect-video" />
+    <div className={cn("mpp-video-player w-full overflow-hidden bg-black", !mobile && "rounded-lg")}>
+      <div ref={containerRef} className={cn("aspect-video w-full", mobile && "max-h-[46dvh] [@media(max-height:560px)]:max-h-[42dvh]")} />
     </div>
   )
 }
@@ -252,14 +252,13 @@ function AudioPlayer({ src, bindMedia, loop, onLoopChange, mobile, poster, title
   }
 
   return (
-    <div className={cn("w-full overflow-hidden", mobile ? "bg-zinc-950 px-4 pb-3 pt-14 text-white" : "flex items-center gap-3 rounded-lg bg-muted p-6")}>
+    <div className={cn("w-full overflow-hidden", mobile ? "bg-zinc-950 px-3 py-2 text-white" : "rounded-xl bg-zinc-950 p-5 text-white")}>
       <audio
         ref={(el) => { audioRef.current = el }}
         src={src}
-        className={mobile ? "hidden" : "min-w-0 flex-1"}
+        className="hidden"
         preload="metadata"
         loop={loop}
-        controls={!mobile}
         onPlay={() => setPlaying(true)}
         onPause={() => setPlaying(false)}
         onEnded={() => setPlaying(false)}
@@ -268,42 +267,27 @@ function AudioPlayer({ src, bindMedia, loop, onLoopChange, mobile, poster, title
         onRateChange={(event) => setRate(event.currentTarget.playbackRate)}
         onError={() => setError("音频暂不可用，请检查媒体文件。")}
       />
-      {mobile && <>
+      {!mobile && (
         <div className="mb-3 flex min-w-0 items-center gap-3">
           <div className="flex size-16 shrink-0 items-center justify-center overflow-hidden rounded bg-white/10">{poster ? <img src={poster} alt="" className="size-full object-cover" /> : <HugeiconsIcon icon={MusicNote01Icon} className="size-7 text-white/65" />}</div>
           <div className="min-w-0"><p className="line-clamp-2 text-sm leading-6">{title || "音频播放"}</p><p className="mt-1 text-xs text-white/55">{playing ? "正在播放" : "音频"}</p></div>
         </div>
-        <div className="flex items-center gap-2 text-[11px] tabular-nums text-white/65">
-          <span>{formatDuration(time)}</span>
-          <input aria-label="音频播放进度" type="range" min={0} max={duration || 1} step={0.1} value={Math.min(time, duration || 0)} disabled={!duration} onChange={(event) => seek(Number(event.target.value))} className="h-8 min-w-0 flex-1 accent-white" />
-          <span>{formatDuration(duration)}</span>
-        </div>
-        <div className="flex items-center justify-between gap-2">
-          <select aria-label="播放速度" value={rate} onChange={(event) => { const next = Number(event.target.value); setRate(next); if (audioRef.current) audioRef.current.playbackRate = next }} className="h-11 w-14 rounded bg-transparent text-xs text-white [&>option]:text-black">
-            {[0.75, 1, 1.25, 1.5, 2].map((value) => <option key={value} value={value}>{value}×</option>)}
-          </select>
-          <button type="button" aria-label="快退15秒" onClick={() => seek(time - 15)} className="flex size-11 flex-col items-center justify-center"><HugeiconsIcon icon={Backward02Icon} className="size-5" /><span className="text-[10px]">15</span></button>
-          <button type="button" aria-label={playing ? "暂停音频" : "播放音频"} onClick={toggle} className="flex size-14 shrink-0 items-center justify-center rounded-full bg-white text-zinc-950"><HugeiconsIcon icon={playing ? PauseIcon : PlayIcon} className="size-7" /></button>
-          <button type="button" aria-label="快进15秒" onClick={() => seek(time + 15)} className="flex size-11 flex-col items-center justify-center"><HugeiconsIcon icon={Forward02Icon} className="size-5" /><span className="text-[10px]">15</span></button>
-          <button type="button" aria-label={loop ? "关闭循环播放" : "开启循环播放"} aria-pressed={loop} onClick={() => onLoopChange?.(!loop)} className={cn("flex size-11 items-center justify-center rounded", loop ? "bg-white/15 text-white" : "text-white/50")}><HugeiconsIcon icon={RepeatIcon} className="size-5" /></button>
-        </div>
-        {error && <p role="alert" className="pt-2 text-xs text-red-300">{error}</p>}
-      </>}
-      {!mobile && onLoopChange && (
-        <button
-          type="button"
-          onClick={() => onLoopChange(!loop)}
-          aria-pressed={loop}
-          aria-label={loop ? "关闭循环播放" : "开启循环播放"}
-          title={loop ? "循环播放：开" : "循环播放：关"}
-          className={cn(
-            "flex size-9 shrink-0 items-center justify-center rounded-md transition-colors",
-            loop ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-background hover:text-foreground",
-          )}
-        >
-          <HugeiconsIcon icon={RepeatIcon} className="size-4" />
-        </button>
       )}
+      <div className="flex items-center gap-2 text-[11px] tabular-nums text-white/65">
+        <span>{formatDuration(time)}</span>
+        <input aria-label="音频播放进度" type="range" min={0} max={duration || 1} step={0.1} value={Math.min(time, duration || 0)} disabled={!duration} onChange={(event) => seek(Number(event.target.value))} className="h-8 min-w-0 flex-1 accent-white" />
+        <span>{formatDuration(duration)}</span>
+      </div>
+      <div className="mx-auto flex max-w-md items-center justify-between gap-1">
+        <select aria-label="播放速度" value={rate} onChange={(event) => { const next = Number(event.target.value); setRate(next); if (audioRef.current) audioRef.current.playbackRate = next }} className="h-10 w-12 rounded bg-transparent text-xs text-white [&>option]:text-black">
+          {[0.75, 1, 1.25, 1.5, 2].map((value) => <option key={value} value={value}>{value}×</option>)}
+        </select>
+        <button type="button" aria-label="快退15秒" onClick={() => seek(time - 15)} className="flex size-11 flex-col items-center justify-center"><HugeiconsIcon icon={Backward02Icon} className="size-5" /><span className="text-[10px]">15</span></button>
+        <button type="button" aria-label={playing ? "暂停音频" : "播放音频"} onClick={toggle} className="flex size-11 shrink-0 items-center justify-center rounded-full bg-white text-zinc-950"><HugeiconsIcon icon={playing ? PauseIcon : PlayIcon} className="size-7" /></button>
+        <button type="button" aria-label="快进15秒" onClick={() => seek(time + 15)} className="flex size-11 flex-col items-center justify-center"><HugeiconsIcon icon={Forward02Icon} className="size-5" /><span className="text-[10px]">15</span></button>
+        <button type="button" aria-label={loop ? "关闭循环播放" : "开启循环播放"} aria-pressed={loop} disabled={!onLoopChange} onClick={() => onLoopChange?.(!loop)} className={cn("flex size-11 items-center justify-center rounded", loop ? "bg-white/15 text-white" : "text-white/50")}><HugeiconsIcon icon={RepeatIcon} className="size-5" /></button>
+      </div>
+      {error && <p role="alert" className="pt-2 text-xs text-red-300">{error}</p>}
     </div>
   )
 }

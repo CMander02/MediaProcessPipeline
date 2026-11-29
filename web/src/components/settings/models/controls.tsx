@@ -1,6 +1,6 @@
-import { useId, type ReactNode } from "react"
+import { useId, useRef, type ReactNode } from "react"
 import { Label } from "@/components/ui/label"
-import { Switch } from "@/components/ui/switch"
+import { SettingsSwitch as Switch } from "../read-only-controls"
 import { OptionSelect, SettingRow } from "../setting-controls"
 import { type ModelListItem, type SharedSettingsProps } from "./types"
 
@@ -81,6 +81,7 @@ export function ProviderEmptyState({ hasProviders }: { hasProviders: boolean }) 
 
 export function ModelListLayout({
   searchPlaceholder,
+  searchLabel,
   query,
   onQueryChange,
   items,
@@ -90,6 +91,7 @@ export function ModelListLayout({
   children,
 }: {
   searchPlaceholder: string
+  searchLabel: string
   query: string
   onQueryChange: (value: string) => void
   items: ModelListItem[]
@@ -98,44 +100,59 @@ export function ModelListLayout({
   footer?: ReactNode
   children: ReactNode
 }) {
-  const normalizedQuery = query.trim().toLowerCase()
-  const visibleItems = normalizedQuery
-    ? items.filter((item) =>
-      `${item.title} ${item.description} ${item.searchText ?? ""}`.toLowerCase().includes(normalizedQuery),
-    )
-    : items
+  const detail = useRef<HTMLElement>(null)
+  const revealDetail = () => {
+    if (window.matchMedia?.("(width < 1024px)").matches) {
+      detail.current?.scrollIntoView({
+        block: "start",
+        behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+      })
+    } else if (detail.current) {
+      detail.current.scrollTop = 0
+    }
+  }
 
   return (
-    <div className="grid h-full min-h-0 grid-cols-1 gap-4 overflow-y-auto xl:grid-cols-[minmax(280px,320px)_minmax(0,1fr)] xl:overflow-hidden">
-      <aside className="flex flex-col rounded-lg border bg-card/40 p-3 xl:min-h-0 xl:overflow-hidden">
+    <div className="grid min-h-0 min-w-0 auto-rows-max grid-cols-[minmax(0,1fr)] gap-3 overflow-y-auto lg:flex-1 lg:auto-rows-fr lg:grid-cols-[240px_minmax(0,1fr)] lg:overflow-hidden xl:grid-cols-[280px_minmax(0,1fr)]">
+      <aside className="flex min-w-0 flex-col rounded-lg border bg-card/40 p-3 lg:min-h-0 lg:overflow-hidden">
         <input
           value={query}
           onChange={(event) => onQueryChange(event.target.value)}
+          type="search"
+          aria-label={searchLabel}
           placeholder={searchPlaceholder}
           className="mb-3 h-9 rounded-full border border-input bg-background px-4 text-sm outline-none transition-colors placeholder:text-muted-foreground focus:border-primary"
         />
-        <div className="max-h-56 space-y-1 overflow-y-auto pr-1 xl:min-h-0 xl:max-h-none xl:flex-1">
-          {visibleItems.map((item) => {
+        <div className="space-y-1 pr-1 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
+          {items.map((item) => {
             const active = item.id === selectedId
             return (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => onSelect(item.id)}
+                onClick={() => {
+                  onSelect(item.id)
+                  revealDetail()
+                }}
+                aria-current={active ? "true" : undefined}
                 className={[
                   "flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-left transition-colors",
                   active ? "bg-primary/10 text-foreground" : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
                 ].join(" ")}
               >
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-background text-xs font-semibold text-primary ring-1 ring-border [&_svg]:h-5 [&_svg]:w-5">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-background text-xs font-semibold text-foreground ring-1 ring-border [&_svg]:h-5 [&_svg]:w-5">
                   {item.icon ?? item.badge}
                 </span>
-                <span className="min-w-0 flex-1">
+                <span className={item.disabled ? "min-w-0 flex-1 opacity-70" : "min-w-0 flex-1"}>
                   <span className="block truncate text-sm font-medium">{item.title}</span>
-                  <span className="block truncate text-xs text-muted-foreground">{item.description}</span>
+                  <span className="block truncate pb-0.5 text-xs leading-normal text-muted-foreground">{item.description}</span>
                 </span>
                 {item.status && (
-                  <span className="rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
+                  <span className={[
+                    "shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-medium",
+                    item.disabled ? "bg-muted text-foreground/80"
+                      : "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300",
+                  ].join(" ")}>
                     {item.status}
                   </span>
                 )}
@@ -146,8 +163,8 @@ export function ModelListLayout({
         {footer}
       </aside>
 
-      <section className="min-h-[360px] min-w-0 overflow-hidden rounded-lg border bg-background xl:min-h-0">
-        <div className="h-full space-y-5 overflow-y-auto p-5 pr-4">{children}</div>
+      <section ref={detail} className="min-w-0 rounded-lg border bg-background lg:min-h-0 lg:overflow-y-auto">
+        <div className="min-w-0 space-y-5 p-3 sm:p-4 xl:p-5">{children}</div>
       </section>
     </div>
   )
@@ -171,7 +188,7 @@ export function DetailHeader({
 }) {
   return (
     <div className="flex items-start justify-between gap-4 border-b border-border pb-4">
-      <div className="space-y-1">
+      <div className="min-w-0 space-y-1 wrap-anywhere">
         <h3 className="text-lg font-semibold text-foreground">{title}</h3>
         <p className="text-sm text-muted-foreground">{description}</p>
       </div>
@@ -196,17 +213,19 @@ export function SelectSettingRow({
   value,
   onChange,
   children,
+  disabled,
 }: {
   label: string
   value: string
+  disabled?: boolean
   onChange: (value: string) => void | Promise<void>
   children: ReactNode
 }) {
   const id = useId()
   return (
-    <div className="flex items-center gap-3">
-      <Label className="w-24 shrink-0 text-sm text-muted-foreground" htmlFor={id}>{label}</Label>
-      <OptionSelect id={id} value={value} onValueChange={(next) => void onChange(next)}>
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <Label className="settings-label max-sm:w-full" htmlFor={id}>{label}</Label>
+      <OptionSelect id={id} value={value} disabled={disabled} onValueChange={(next) => void onChange(next)}>
         {children}
       </OptionSelect>
     </div>
@@ -223,7 +242,7 @@ export function SwitchSettingRow({
   onChange: (checked: boolean) => void | Promise<void>
 }) {
   return (
-    <div className="flex items-center justify-between gap-3 sm:max-w-md">
+    <div className="flex items-center justify-between gap-3 max-sm:pr-3 sm:max-w-md">
       <Label className="text-sm text-muted-foreground" htmlFor={`switch-${label}`}>{label}</Label>
       <Switch id={`switch-${label}`} checked={checked} onCheckedChange={(value) => void onChange(value)} />
     </div>

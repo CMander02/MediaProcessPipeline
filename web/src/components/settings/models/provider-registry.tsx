@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react"
+import { useContext, useRef, useState, type ReactNode } from "react"
 import type { ProviderConfig, ProviderModelRecord, ServiceModelType } from "@/lib/settings-schema"
 import { api, type ProviderModelCatalogResult, type ProviderOAuthStatus, type Settings } from "@/lib/api"
 import { Button } from "@/components/ui/button"
@@ -27,10 +27,11 @@ import DeepSeekColor from "@lobehub/icons/es/DeepSeek/components/Color"
 import SiliconCloudColor from "@lobehub/icons/es/SiliconCloud/components/Color"
 import OpenAIMono from "@lobehub/icons/es/OpenAI/components/Mono"
 import GeminiColor from "@lobehub/icons/es/Gemini/components/Color"
-import KimiColor from "@lobehub/icons/es/Kimi/components/Color"
 import QoderColor from "@lobehub/icons/es/Qoder/components/Color"
 import AnthropicMono from "@lobehub/icons/es/Anthropic/components/Mono"
+import KimiMono from "@lobehub/icons/es/Kimi/components/Mono"
 import LobeHubColor from "@lobehub/icons/es/LobeHub/components/Color"
+import { SettingsSaveErrors } from "../save-errors"
 import { type RegistrySettingsProps, type ModelListItem } from "./types"
 import {
   getProviders,
@@ -61,10 +62,13 @@ import {
 
 export function RegistrySettings({
   settings,
+  saving,
+  saved,
+  preferredProviderId,
   updateSettings,
 }: RegistrySettingsProps) {
   const [query, setQuery] = useState("")
-  const [selectedId, setSelectedId] = useState("deepseek")
+  const [selectedId, setSelectedId] = useState(preferredProviderId || "deepseek")
   const [isAddingModelFor, setIsAddingModelFor] = useState("")
   const [newModelId, setNewModelId] = useState("")
   const [newModelType, setNewModelType] = useState<ServiceModelType>("llm")
@@ -73,18 +77,18 @@ export function RegistrySettings({
   const [catalogLoading, setCatalogLoading] = useState(false)
   const [oauthStatus, setOauthStatus] = useState<{ providerId: string; status: ProviderOAuthStatus } | null>(null)
   const [oauthLoadingProviderId, setOauthLoadingProviderId] = useState("")
-  const pendingProviderSave = useRef<Promise<void>>(Promise.resolve())
+  const pendingProviderSave = useRef<Promise<unknown>>(Promise.resolve())
+  const error = useContext(SettingsSaveErrors).providers
 
   const providers = getProviders(settings)
-  const deletedProviderIds = getDeletedProviderIds(settings)
   const visibleProviders = providers.filter((provider) => providerMatchesFilters(provider, { query }))
   const activeProvider = visibleProviders.find((provider) => provider.id === selectedId)
     ?? visibleProviders[0]
     ?? null
   const providerEntries: ModelListItem[] = visibleProviders.map(providerListItem)
 
-  const saveProviders = (nextProviders: ProviderConfig[]) => {
-    const operation = updateSettings({ providers: nextProviders })
+  const saveProviders = (change: (providers: ProviderConfig[]) => ProviderConfig[]) => {
+    const operation = updateSettings((current) => ({ providers: change(getProviders(current)) }))
     pendingProviderSave.current = operation
     return operation
   }
@@ -93,7 +97,7 @@ export function RegistrySettings({
     if ("provider_type" in patch || "cli_path" in patch || "timeout_sec" in patch) {
       setOauthStatus((current) => current?.providerId === providerId ? null : current)
     }
-    void saveProviders(providers.map((provider) =>
+    void saveProviders((current) => current.map((provider) =>
       provider.id === providerId ? normalizeProvider({ ...provider, ...patch }) : provider,
     ))
   }
@@ -103,7 +107,7 @@ export function RegistrySettings({
     modelId: string,
     patch: Partial<ProviderModelRecord>,
   ) => {
-    void saveProviders(providers.map((provider) => {
+    return saveProviders((current) => current.map((provider) => {
       if (provider.id !== providerId) return provider
       const models = getProviderModels(provider).map((model) => {
         if (model.model_id !== modelId) return model
@@ -115,21 +119,22 @@ export function RegistrySettings({
   }
 
   const addProvider = () => {
-    const nextProvider = createProvider("custom", providers)
-    void updateSettings({
-      providers: [...providers, nextProvider],
-      deleted_provider_ids: deletedProviderIds.filter((id) => id !== nextProvider.id),
+    void updateSettings((current) => {
+      const providers = getProviders(current)
+      const nextProvider = createProvider("custom", providers)
+      setSelectedId(nextProvider.id)
+      return {
+        providers: [...providers, nextProvider],
+        deleted_provider_ids: getDeletedProviderIds(current).filter((id) => id !== nextProvider.id),
+      }
     })
-    setSelectedId(nextProvider.id)
   }
 
   const removeProvider = (providerId: string) => {
-    const nextProviders = providers.filter((provider) => provider.id !== providerId)
-    void updateSettings({
-      providers: nextProviders,
-      deleted_provider_ids: Array.from(new Set([...deletedProviderIds, providerId])),
-    })
-    if (selectedId === providerId) setSelectedId(nextProviders[0]?.id ?? "deepseek")
+    void updateSettings((current) => ({
+      providers: getProviders(current).filter((provider) => provider.id !== providerId),
+      deleted_provider_ids: Array.from(new Set([...getDeletedProviderIds(current), providerId])),
+    }))
   }
 
   const addModel = async (providerId: string) => {
@@ -141,7 +146,7 @@ export function RegistrySettings({
       provider_id: providerId,
     })
     const nextModel = normalizeProviderModel(metadata, providerId)
-    await saveProviders(providers.map((provider) => {
+    await saveProviders((current) => current.map((provider) => {
       if (provider.id !== providerId) return provider
       const models = getProviderModels(provider).filter((model) => model.model_id !== modelId)
       return { ...provider, models: [...models, nextModel] }
@@ -152,7 +157,7 @@ export function RegistrySettings({
   }
 
   const addCatalogModel = (providerId: string, model: ProviderModelRecord) => {
-    void saveProviders(providers.map((provider) => {
+    void saveProviders((current) => current.map((provider) => {
       if (provider.id !== providerId) return provider
       const nextModel = normalizeProviderModel(model, providerId)
       const byId = new Map(getProviderModels(provider).map((item) => [item.model_id, item]))
@@ -162,7 +167,7 @@ export function RegistrySettings({
   }
 
   const removeModel = (providerId: string, modelId: string) => {
-    void saveProviders(providers.map((provider) =>
+    void saveProviders((current) => current.map((provider) =>
       provider.id === providerId
         ? { ...provider, models: getProviderModels(provider).filter((model) => model.model_id !== modelId) }
         : provider,
@@ -174,9 +179,10 @@ export function RegistrySettings({
     try {
       await pendingProviderSave.current
       const result = await api.settings.syncProviderModels(providerId)
-      await saveProviders(providers.map((provider) =>
+      const saved = await saveProviders((current) => current.map((provider) =>
         provider.id === providerId ? normalizeProvider(result.provider) : provider,
       ))
+      if (!saved) return
       setMessage(`已同步 ${result.models.length} 个模型`)
     } catch (error) {
       setMessage(error instanceof Error ? error.message : String(error))
@@ -235,7 +241,8 @@ export function RegistrySettings({
 
   return (
     <ModelListLayout
-      searchPlaceholder="搜索服务商…"
+      searchPlaceholder="筛选服务商…"
+      searchLabel="筛选服务商"
       query={query}
       onQueryChange={setQuery}
       items={providerEntries}
@@ -261,6 +268,7 @@ export function RegistrySettings({
           newModelId={newModelId}
           newModelType={newModelType}
           message={message}
+          saveStatus={saving.providers ? "保存中…" : error ? "保存失败" : saved.providers ? "已保存" : ""}
           modelCatalog={modelCatalog?.provider_id === activeProvider.id ? modelCatalog : null}
           catalogLoading={catalogLoading}
           oauthStatus={oauthStatus?.providerId === activeProvider.id ? oauthStatus.status : null}
@@ -292,6 +300,7 @@ function ProviderDetailPanel({
   newModelId,
   newModelType,
   message,
+  saveStatus,
   modelCatalog,
   catalogLoading,
   oauthStatus,
@@ -315,6 +324,7 @@ function ProviderDetailPanel({
   newModelId: string
   newModelType: ServiceModelType
   message: string | null
+  saveStatus: string
   modelCatalog: ProviderModelCatalogResult | null
   catalogLoading: boolean
   oauthStatus: ProviderOAuthStatus | null
@@ -325,7 +335,7 @@ function ProviderDetailPanel({
   onAddModel: () => void
   onAddCatalogModel: (model: ProviderModelRecord) => void
   onUpdateProvider: (providerId: string, patch: Partial<ProviderConfig>) => void
-  onUpdateModel: (providerId: string, modelId: string, patch: Partial<ProviderModelRecord>) => void
+  onUpdateModel: (providerId: string, modelId: string, patch: Partial<ProviderModelRecord>) => Promise<boolean>
   onRemoveProvider: (providerId: string) => void
   onRemoveModel: (providerId: string, modelId: string) => void
   onFetchModels: () => void
@@ -339,10 +349,11 @@ function ProviderDetailPanel({
   const [editingModel, setEditingModel] = useState<string | null>(null)
   const [confirmingRemove, setConfirmingRemove] = useState(false)
 
-  const updateModel = (providerId: string, modelId: string, patch: Partial<ProviderModelRecord>) => {
-    // Keep the editor open on a model whose ID was just changed.
-    if (patch.model_id && editingModel === modelId) setEditingModel(patch.model_id)
-    onUpdateModel(providerId, modelId, patch)
+  const updateModel = async (providerId: string, modelId: string, patch: Partial<ProviderModelRecord>) => {
+    if (await onUpdateModel(providerId, modelId, patch) && patch.model_id) {
+      const nextId = patch.model_id
+      setEditingModel((current) => current === modelId ? nextId : current)
+    }
   }
 
   return (
@@ -381,12 +392,13 @@ function ProviderDetailPanel({
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter className="border-t-0">
-            <AlertDialogCancel>取消</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={() => onRemoveProvider(provider.id)}>删除</AlertDialogAction>
+            <AlertDialogCancel className="min-h-9">取消</AlertDialogCancel>
+            <AlertDialogAction className="min-h-9" variant="destructive" onClick={() => onRemoveProvider(provider.id)}>删除</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
 
+      <p role="status" aria-live="polite" className={saveStatus ? "-mt-3 text-xs text-muted-foreground" : "sr-only"}>{saveStatus}</p>
       {message && <p role="status" aria-live="polite" className="rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">{message}</p>}
 
       <div className="grid gap-3 xl:grid-cols-2">
@@ -415,6 +427,7 @@ function ProviderDetailPanel({
         </ProviderFormRow>
         <ProviderFormRow label="名称">
           <ProviderTextInput
+            ariaLabel="服务商名称"
             fieldKey={`${provider.id}-name`}
             value={provider.name || provider.id}
             onCommit={(value) => onUpdateProvider(provider.id, { name: value })}
@@ -569,7 +582,7 @@ export function ProviderSummary({ settings }: { settings: Settings }) {
             <span className="flex size-8 shrink-0 items-center justify-center">{providerIcon(provider)}</span>
             <span className="min-w-0 flex-1">
               <span className="block truncate text-sm font-medium">{provider.name || provider.id}</span>
-              <span className="block truncate text-xs text-muted-foreground">
+              <span className="block truncate pb-0.5 text-xs leading-normal text-muted-foreground">
                 {providerTypeLabel(provider)} · {enabled} 个启用，共 {models.length} 个模型
               </span>
             </span>
@@ -597,7 +610,8 @@ function providerListItem(provider: ProviderConfig): ModelListItem {
     ].filter(Boolean).join(" · "),
     badge: providerBadge(provider),
     icon: providerIcon(provider),
-    status: provider.enabled === false ? undefined : `${enabledModels}/${models.length}`,
+    disabled: provider.enabled === false,
+    status: provider.enabled === false ? "已停用" : `${enabledModels}/${models.length}`,
     searchText: [
       provider.id,
       provider.name,
@@ -616,11 +630,11 @@ function providerListItem(provider: ProviderConfig): ModelListItem {
 function providerIcon(provider: ProviderConfig): ReactNode {
   if (provider.id === "deepseek" || provider.provider_type === "deepseek") return <DeepSeekColor size={18} aria-hidden />
   if (provider.id === "siliconflow" || provider.provider_type === "siliconflow") return <SiliconCloudColor size={18} aria-hidden />
-  if (provider.id === "openai" || provider.provider_type === "codex_oauth") return <OpenAIMono size={18} aria-hidden />
+  if (provider.id === "openai" || provider.provider_type === "codex_oauth") return <OpenAIMono size={18} aria-hidden className="text-foreground" />
   if (provider.provider_type === "agy_oauth") return <GeminiColor size={18} aria-hidden />
-  if (provider.provider_type === "kimi_oauth") return <KimiColor size={18} aria-hidden />
+  if (provider.provider_type === "kimi_oauth") return <KimiMono size={18} aria-hidden className="text-blue-700 dark:text-blue-300" />
   if (provider.provider_type === "qoder_oauth") return <QoderColor size={18} aria-hidden />
-  if (provider.id === "anthropic" || provider.provider_type === "anthropic") return <AnthropicMono size={18} aria-hidden />
+  if (provider.id === "anthropic" || provider.provider_type === "anthropic") return <AnthropicMono size={18} aria-hidden className="text-foreground" />
   return <LobeHubColor size={18} aria-hidden />
 }
 

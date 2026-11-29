@@ -31,8 +31,8 @@ export function ResultSourcePane({ view }: { view: ReturnType<typeof useResultVi
   const { noteText, archivePath, sep, isProcessing, sourceTabLabel } = view
   return (
     <TabsContent value="source" className="mt-3 relative flex-1">
-      <div className="absolute inset-0 flex flex-col overflow-hidden rounded-md border">
-        <ScrollArea className="min-h-0 flex-1">
+      <div className={cn("flex flex-col overflow-hidden rounded-md border", !(view.isMobileLayout && view.isNoteContent) && "absolute inset-0")}>
+        <ScrollArea className={view.isMobileLayout && view.isNoteContent ? undefined : "min-h-0 flex-1"}>
           <div className="p-5 text-sm leading-7">
             {noteText ? (
               <NoteMarkdown content={noteText} archivePath={archivePath} sep={sep} />
@@ -151,6 +151,7 @@ export function ResultContentPane({ view, mobileOverview, mobileSpeakers }: { vi
     isImageNote,
     isTextNote,
     isNoteContent,
+    generatedContentLoading,
     transcript,
     isPolished,
     isProcessing,
@@ -161,7 +162,6 @@ export function ResultContentPane({ view, mobileOverview, mobileSpeakers }: { vi
     imageDescriptions,
     activeImageIdx,
     setActiveImageIdx,
-    noteText,
     archivePath,
     sep,
     subtitleTracks,
@@ -189,6 +189,9 @@ export function ResultContentPane({ view, mobileOverview, mobileSpeakers }: { vi
     setMindmapFit,
   } = view
   const mobileMedia = isMobileLayout && !isNoteContent
+  const flows = isMobileLayout && isNoteContent
+  const panelPosition = flows ? "min-h-28" : "absolute inset-0"
+  const showTranscript = !isPureWebpage && !isLongArticle && !isTextNote
   const renderSourceTab = () => <ResultSourcePane view={view} />
 
 
@@ -203,9 +206,9 @@ export function ResultContentPane({ view, mobileOverview, mobileSpeakers }: { vi
           <TabsList variant={mobileMedia ? "line" : "default"} className={cn("w-max", mobileMedia && "h-11! gap-5 [&>button]:min-w-10 [&>button]:px-0")}>
             <TabsTrigger value="summary">{mobileMedia ? "简介" : "摘要"}</TabsTrigger>
             {showSourceTab && <TabsTrigger value="source">{mobileMedia && sourceTabLabel === "简介" ? "原始简介" : sourceTabLabel}</TabsTrigger>}
-            {!isPureWebpage && !isLongArticle && (
+            {showTranscript && (
               <TabsTrigger value="transcript">
-                {isImageNote ? "图片" : isTextNote ? "正文" : "字幕"}
+                {isImageNote ? "图片" : "字幕"}
                 {!isNoteContent && transcript && !isPolished && isProcessing && (
                   <span className="ml-1 text-[10px] text-amber-600">(原始)</span>
                 )}
@@ -229,18 +232,18 @@ export function ResultContentPane({ view, mobileOverview, mobileSpeakers }: { vi
 
         <TabsContent value="summary" className={cn("relative flex-1", mobileMedia ? "mt-0" : "mt-3")}>
           {mobileOverview ? <div className="absolute inset-0"><ScrollArea className="h-full overscroll-contain">{mobileOverview}</ScrollArea></div> : (
-          <div className="absolute inset-0 flex flex-col rounded-md border">
+          <div className={cn(panelPosition, "flex flex-col rounded-md border")}>
             <StaleNotice view={view} what="摘要" />
             <div className="relative min-h-0 flex-1">
             {summary ? (
-              <SummaryTab content={summary} />
-            ) : isProcessing ? (
-              <div className="flex items-center justify-center h-full text-muted-foreground">
-                <HugeiconsIcon icon={Loading03Icon} className="h-4 w-4 animate-spin mr-2" />
-                <span className="text-sm">等待分析完成...</span>
+              <SummaryTab content={summary} scrollable={!flows} />
+            ) : isProcessing || generatedContentLoading ? (
+              <div role="status" className="flex h-full min-h-28 items-center justify-center text-muted-foreground">
+                <HugeiconsIcon icon={Loading03Icon} className="mr-2 size-4 animate-spin" />
+                <span className="text-sm">{isProcessing ? "等待分析完成..." : "正在加载摘要…"}</span>
               </div>
             ) : (
-              <div className="flex items-center justify-center h-full text-muted-foreground text-sm">
+              <div className="flex h-full min-h-28 items-center justify-center text-sm text-muted-foreground">
                 暂无摘要
               </div>
             )}
@@ -251,9 +254,9 @@ export function ResultContentPane({ view, mobileOverview, mobileSpeakers }: { vi
 
         {showSourceTab ? renderSourceTab() : null}
 
-        {!isPureWebpage && !isLongArticle && (
+        {showTranscript && (
           <TabsContent value="transcript" className={cn("relative flex-1", mobileMedia ? "mt-0" : "mt-3")}>
-            <div className={cn("absolute inset-0 flex flex-col", !mobileMedia && "rounded-md border")}>
+            <div className={cn(panelPosition, "flex flex-col", !mobileMedia && "rounded-md border")}>
               {isImageNote ? (
                 imageDescriptions.length > 0 ? (
                   <div className="overflow-y-auto flex-1 p-3 space-y-3">
@@ -289,16 +292,6 @@ export function ResultContentPane({ view, mobileOverview, mobileSpeakers }: { vi
                   </div>
                 ) : (
                   <div className="flex items-center justify-center h-full text-muted-foreground text-sm">无图片数据</div>
-                )
-              ) : isTextNote ? (
-                noteText ? (
-                  <div className="overflow-y-auto flex-1 p-5 text-sm leading-7">
-                    <NoteMarkdown content={noteText} archivePath={archivePath} sep={sep} />
-                  </div>
-                ) : (
-                  <div className="flex items-center justify-center h-full text-muted-foreground text-sm">
-                    暂无正文
-                  </div>
                 )
               ) : (
                 <>
@@ -352,29 +345,31 @@ export function ResultContentPane({ view, mobileOverview, mobileSpeakers }: { vi
 
         {(mindmap || isProcessing) && (
           <TabsContent value="mindmap" className="mt-3 relative flex-1 min-h-0">
-            {mindmap && <StaleNotice view={view} what="导图" floating />}
-            {mindmap ? (
-              <MindmapViewer
-                markdown={mindmap}
-                fillContainer
-                title={displayTitle}
-                onFitReady={(fn) => setMindmapFit(() => fn)}
-                chapters={flattenChapterTree(chapterTocNodes).map(({ node }) => node)}
-                currentTime={currentTime}
-                onSeek={handleTimestampClick}
-              />
-            ) : isProcessing ? (
-              <div className="flex items-center justify-center h-full text-muted-foreground">
-                <HugeiconsIcon icon={Loading03Icon} className="h-4 w-4 animate-spin mr-2" />
-                <span className="text-sm">等待分析完成...</span>
-              </div>
-            ) : null}
+            <div className={flows ? "h-[min(54dvh,32rem)] min-h-44" : "absolute inset-0"}>
+              {mindmap && <StaleNotice view={view} what="导图" floating />}
+              {mindmap ? (
+                <MindmapViewer
+                  markdown={mindmap}
+                  fillContainer
+                  title={displayTitle}
+                  onFitReady={(fn) => setMindmapFit(() => fn)}
+                  chapters={flattenChapterTree(chapterTocNodes).map(({ node }) => node)}
+                  currentTime={currentTime}
+                  onSeek={handleTimestampClick}
+                />
+              ) : isProcessing || generatedContentLoading ? (
+                <div role="status" className="flex h-full min-h-28 items-center justify-center text-muted-foreground">
+                  <HugeiconsIcon icon={Loading03Icon} className="mr-2 size-4 animate-spin" />
+                  <span className="text-sm">{isProcessing ? "等待分析完成..." : "正在加载摘要…"}</span>
+                </div>
+              ) : null}
+            </div>
           </TabsContent>
         )}
         {detail && !isLongArticle && (
           <TabsContent value="detail" className="mt-3 relative flex-1">
-            <div className="absolute inset-0 rounded-md border">
-              <SummaryTab content={detail} />
+            <div className={cn(panelPosition, "rounded-md border")}>
+              <SummaryTab content={detail} scrollable={!flows} />
             </div>
           </TabsContent>
         )}

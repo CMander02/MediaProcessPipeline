@@ -187,6 +187,8 @@ export function ResultPageComplete({ archivePath, taskId: taskIdProp, startAt, e
     : latestStatusEvents
 
   const phoneAvLayout = isMobileLayout && !isNoteContent
+  const mobileNoteLayout = isMobileLayout && isNoteContent
+  const showTitleMetadata = !embedded || (layoutWidth ?? 0) >= 520
   const hasPlayableMedia = Boolean(mediaUrl)
   const compactSource = Boolean(archive && !isMobileLayout && !isNoteContent && !isProcessing && !hasPlayableMedia)
   const sourceExpanded = expandedSource === archivePath
@@ -212,8 +214,8 @@ export function ResultPageComplete({ archivePath, taskId: taskIdProp, startAt, e
     <div className="flex min-h-32 items-center justify-center rounded-lg border bg-muted/20 px-4 text-center text-sm text-muted-foreground">
       连接服务器后播放音视频；摘要、字幕、导图和图文资料可继续离线阅读。
     </div>
-  ) : showSourcePreview && (thumbnailUrl || sourceHref || phoneAvLayout) ? (
-    <div className={cn("space-y-2 border-b p-3 md:border-0 md:p-0", !thumbnailUrl && "max-md:pt-14")}>
+  ) : showSourcePreview && (thumbnailUrl || sourceHref) ? (
+    <div className="space-y-2 border-b p-3 md:border-0 md:p-0">
       {thumbnailUrl && <img src={thumbnailUrl} alt="封面" className="max-h-[24dvh] w-full rounded-lg object-contain md:max-h-[42dvh]" />}
       {sourceHref && (
         <Button asChild variant="outline" className="min-h-11 md:min-h-0">
@@ -261,11 +263,11 @@ export function ResultPageComplete({ archivePath, taskId: taskIdProp, startAt, e
           {platform ? <PlatformIcon platform={platform} uploader={uploader} className="size-4" /> : <HugeiconsIcon icon={Link01Icon} className="size-4" />}
         </a>
       )}
-      <div className="hidden shrink-0 items-center gap-1.5 text-muted-foreground sm:flex">
+      <AttemptsMenu source={sourceHref} currentPath={archivePath} onTarget={onTarget} />
+      {showTitleMetadata && <div className="ml-1 hidden shrink-0 items-center gap-1 border-l pl-2 text-muted-foreground lg:flex">
         {platform && (!sourceHref || showSourcePreview) && <span className="p-1" title={uploader ?? platform}>
           <PlatformIcon platform={platform} uploader={uploader} className="size-4" />
         </span>}
-        <AttemptsMenu source={sourceHref} currentPath={archivePath} onTarget={onTarget} />
         <span className="rounded p-1" title={headerMediaLabel}>
           <HugeiconsIcon icon={headerMediaIcon} className="h-3.5 w-3.5" strokeWidth={1.75} />
         </span>
@@ -293,11 +295,11 @@ export function ResultPageComplete({ archivePath, taskId: taskIdProp, startAt, e
           </span>
         )}
         {isPolished && (
-          <span className="rounded p-1 text-primary" title="已润色">
+          <span className="rounded p-1" title="已润色">
             <HugeiconsIcon icon={PencilEdit01Icon} className="h-3.5 w-3.5" strokeWidth={1.75} />
           </span>
         )}
-      </div>
+      </div>}
     </div>
   )
   const processingBadge = isProcessing && (
@@ -380,15 +382,13 @@ export function ResultPageComplete({ archivePath, taskId: taskIdProp, startAt, e
 
   const mediaPane = (
     <div className={cn(
-      "h-full min-h-0 overflow-y-auto",
+      !mobileNoteLayout && "h-full min-h-0 overflow-y-auto",
       isPortraitLayout || isMobileLayout ? "p-0" : "p-4",
     )}>
       {embedded && !compactSource && <div className="mb-3 flex min-w-0 items-center gap-2">{titleArea}{processingBadge}{moreMenu}</div>}
       {embedded && !compactSource && taskError && <p role="alert" className="mb-3 text-sm text-destructive">{taskError}</p>}
       <div className={cn(
         "space-y-3",
-        // Video results: keep the player near eye level rather than at the top edge.
-        !embedded && !isNoteContent && !isPortraitLayout && !isMobileLayout && "flex min-h-full flex-col justify-center",
       )}>
       {isArticleNote ? (
         <ArticleNoteReader
@@ -397,6 +397,7 @@ export function ResultPageComplete({ archivePath, taskId: taskIdProp, startAt, e
           sep={sep}
           descriptions={imageDescriptions}
           isProcessing={isProcessing}
+          scrollable={!mobileNoteLayout}
         />
       ) : isImageNote ? (
         <div className="h-full">
@@ -408,7 +409,7 @@ export function ResultPageComplete({ archivePath, taskId: taskIdProp, startAt, e
           />
         </div>
       ) : isTextNote ? (
-        <div className="h-full min-h-40 overflow-y-auto rounded-lg border bg-background p-5">
+        <div className={cn("min-h-40 rounded-lg border bg-background p-5", !mobileNoteLayout && "h-full overflow-y-auto")}>
           {noteText ? (
             <NoteMarkdown content={noteText} archivePath={archivePath} sep={sep} />
           ) : (
@@ -452,10 +453,10 @@ export function ResultPageComplete({ archivePath, taskId: taskIdProp, startAt, e
 
 
   return (
-    <div ref={container} className={cn("flex h-full min-w-0 flex-col", isMobileLayout && isNoteContent && "pt-12")}>
+    <div ref={container} className={cn("flex h-full min-w-0 flex-col", mobileNoteLayout && "overflow-hidden")}>
       {/* Title bar */}
       {!embedded && !phoneAvLayout && <div className="flex shrink-0 items-center gap-2 border-b px-2 py-1.5 sm:gap-3 sm:px-4 sm:py-2">
-        <Button className="h-11 md:h-8" variant="ghost" size="sm" onClick={() => navigate(libraryHash())}>
+        <Button className="hidden md:inline-flex" variant="ghost" size="sm" onClick={() => navigate(libraryHash())}>
           <HugeiconsIcon icon={ArrowLeft01Icon} className="h-4 w-4 mr-1" />
           返回
         </Button>
@@ -572,7 +573,7 @@ export function ResultPageComplete({ archivePath, taskId: taskIdProp, startAt, e
 
       {compactSource && <div data-testid="result-source-bar" className="flex min-w-0 shrink-0 items-center gap-2 border-b bg-muted/20 px-4 py-2 text-xs text-muted-foreground">
         {embedded && <>{titleArea}{processingBadge}{moreMenu}</>}
-        <span className="shrink-0">本地未保存音视频</span>
+        <span className="min-w-0">{taskFailed ? "处理失败，音视频不可用" : archive?.metadata.media_removed === true ? "本地音视频已清理" : archive?.media_file ? "本地音视频不可播放" : "本地未保存音视频"}</span>
         {sourceHref && <a href={sourceHref} target="_blank" rel="noopener noreferrer" className="truncate text-primary hover:underline">打开原始链接</a>}
         <Button size="sm" variant="ghost" className="ml-auto h-7 shrink-0 px-2 text-xs" aria-expanded={sourceExpanded} aria-controls="result-source-panel" onClick={() => setExpandedSource(sourceExpanded ? null : archivePath)}>{sourceExpanded ? "折叠侧栏" : "展开侧栏"}</Button>
       </div>}
@@ -592,16 +593,10 @@ export function ResultPageComplete({ archivePath, taskId: taskIdProp, startAt, e
               {contentPane}
             </div>
           </div>
-        ) : isMobileLayout ? (
-          <div className="absolute inset-0 overflow-y-auto p-3">
-            <div className="space-y-4">
-              <section aria-label="图文" className="h-[min(58dvh,36rem)] min-h-[22rem] overflow-hidden">
-                {mediaPane}
-              </section>
-              <section aria-label="知识内容" className="h-[calc(100dvh-10rem)] min-h-[32rem] overflow-hidden">
-                {contentPane}
-              </section>
-            </div>
+        ) : mobileNoteLayout ? (
+          <div className="absolute inset-0 space-y-4 overflow-y-auto p-3">
+            <section aria-label="图文">{mediaPane}</section>
+            <section aria-label="知识内容">{contentPane}</section>
           </div>
         ) : compactSource && !sourceExpanded ? (
           <div className="absolute inset-0" data-testid="result-reading-workspace">{contentPane}</div>
