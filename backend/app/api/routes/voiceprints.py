@@ -26,11 +26,6 @@ from app.services.analysis.speaker_cli_profile import (
     read_task_json,
 )
 from app.services.voiceprint import get_voiceprint_store
-from app.services.voiceprint.enrollment import (
-    EnrollmentConflict,
-    EnrollmentUnavailable,
-    enroll_voiceprint,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -211,6 +206,11 @@ async def delete_voiceprint_sample(sample_id: str):
 async def enroll_person_voiceprint(req: VoiceprintEnrollRequest, request: Request):
     if req.audio_path is not None:
         require_filesystem_access(request, get_runtime_settings())
+    from app.services.voiceprint.enrollment import (
+        EnrollmentConflict,
+        EnrollmentUnavailable,
+        enroll_voiceprint,
+    )
     try:
         person, sample_id, reused = await enroll_voiceprint(**req.model_dump())
     except LookupError as exc:

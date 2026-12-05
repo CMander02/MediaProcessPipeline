@@ -287,7 +287,10 @@ def sweep_stale_staging(max_age_hours: float = 24.0) -> int:
     """Remove staging directories older than max_age_hours. Called at daemon startup."""
     from app.services.cleanup import get_cleanup_service
 
-    result = get_cleanup_service().cleanup_orphaned_files(max_age_hours=max_age_hours)
+    result = get_cleanup_service().cleanup_orphaned_files(
+        max_age_hours=max_age_hours,
+        include_unclassified=False,
+    )
     return len(result["cleaned"])
 
 

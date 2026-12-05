@@ -139,7 +139,11 @@ class CleanupService:
         }
 
     def cleanup_orphaned_files(
-        self, max_age_hours: int = 24, dry_run: bool = False
+        self,
+        max_age_hours: int = 24,
+        dry_run: bool = False,
+        *,
+        include_unclassified: bool = True,
     ) -> dict[str, Any]:
         """Clean unreferenced staging uploads; report other unclassified directories."""
         data_root = self.get_data_root()
@@ -150,16 +154,9 @@ class CleanupService:
         candidates: list[dict[str, Any]] = []
         errors = []
         skipped = []
+        unclassified: list[str] = []
 
-        all_tasks = store.list(limit=-1)
-        known_dirs = {path for task in all_tasks for path in task_output_paths(task)}
-        unclassified = []
-        for item in data_root.iterdir() if data_root.exists() else []:
-            if item.is_dir() and item.name.casefold() not in SYSTEM_DIRECTORIES and item.name != "archives":
-                if not item.name.startswith(".") and item.resolve() not in known_dirs:
-                    if not (item / "metadata.json").exists():
-                        unclassified.append(str(item))
-
+        staging_items: list[Path] = []
         for staging in get_workspace_paths(data_root).staging_roots:
             if staging.exists():
                 try:
@@ -167,25 +164,68 @@ class CleanupService:
                     for item in staging.iterdir():
                         try:
                             managed_child(item, data_root)
-                            if not item.is_dir():
-                                continue
-                            if any(task_uses_directory(task, item) for task in all_tasks):
-                                skipped.append(str(item))
-                                continue
-                            if datetime.fromtimestamp(item.stat().st_mtime) > cutoff_time:
-                                skipped.append(str(item))
-                                continue
-                            candidates.append({
-                                "path": str(item), "bytes": self._directory_size(item),
-                                "reason": f"unreferenced_upload_older_than_{max_age_hours}h",
-                            })
-                            if not dry_run:
-                                self.delete_staged_directory(item)
-                                cleaned.append(str(item))
+                            if item.is_dir():
+                                staging_items.append(item)
                         except (OSError, ValueError) as exc:
                             errors.append({"path": str(item), "error": str(exc)})
                 except (OSError, ValueError) as exc:
                     errors.append({"path": str(staging), "error": str(exc)})
+
+        if not include_unclassified and not staging_items:
+            return {
+                "max_age_hours": max_age_hours,
+                "dry_run": dry_run,
+                "candidates": candidates,
+                "cleaned": cleaned,
+                "skipped": skipped,
+                "errors": errors,
+                "unclassified": unclassified,
+            }
+
+        stale_staging_items: list[Path] = []
+        for item in staging_items:
+            try:
+                if datetime.fromtimestamp(item.stat().st_mtime) > cutoff_time:
+                    skipped.append(str(item))
+                else:
+                    stale_staging_items.append(item)
+            except OSError as exc:
+                errors.append({"path": str(item), "error": str(exc)})
+
+        if not include_unclassified and not stale_staging_items:
+            return {
+                "max_age_hours": max_age_hours,
+                "dry_run": dry_run,
+                "candidates": candidates,
+                "cleaned": cleaned,
+                "skipped": skipped,
+                "errors": errors,
+                "unclassified": unclassified,
+            }
+
+        all_tasks = store.list(limit=-1)
+        if include_unclassified:
+            known_dirs = {path for task in all_tasks for path in task_output_paths(task)}
+            for item in data_root.iterdir() if data_root.exists() else []:
+                if item.is_dir() and item.name.casefold() not in SYSTEM_DIRECTORIES and item.name != "archives":
+                    if not item.name.startswith(".") and item.resolve() not in known_dirs:
+                        if not (item / "metadata.json").exists():
+                            unclassified.append(str(item))
+
+        for item in stale_staging_items:
+            try:
+                if any(task_uses_directory(task, item) for task in all_tasks):
+                    skipped.append(str(item))
+                    continue
+                candidates.append({
+                    "path": str(item), "bytes": self._directory_size(item),
+                    "reason": f"unreferenced_upload_older_than_{max_age_hours}h",
+                })
+                if not dry_run:
+                    self.delete_staged_directory(item)
+                    cleaned.append(str(item))
+            except (OSError, ValueError) as exc:
+                errors.append({"path": str(item), "error": str(exc)})
 
         return {
             "max_age_hours": max_age_hours,

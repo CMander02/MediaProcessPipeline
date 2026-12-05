@@ -4,7 +4,7 @@ const { EventEmitter } = require('node:events');
 const { setTimeout: delay } = require('node:timers/promises');
 const { launchSpec } = require('./project.cjs');
 
-const SERVER_URL = 'http://localhost:18000';
+const SERVER_URL = 'http://127.0.0.1:18000';
 
 function request(url, timeout = 1500) {
   return new Promise((resolve, reject) => {
@@ -133,7 +133,7 @@ class BackendController extends EventEmitter {
           return { owned: true, ...result.health };
         }
         if (result.state === 'foreign') throw new Error('启动期间端口 18000 被其他服务占用，请释放端口后重试。');
-        await delay(300);
+        await delay(100);
       }
       if (!this.stopping) throw new Error(`后端启动超过 ${Math.round(this.startupTimeout / 1000)} 秒。请查看日志和模型配置，再点击重试。`);
       return null;

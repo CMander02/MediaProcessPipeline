@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     # CORS
     cors_origins: list[str] = [
         "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://127.0.0.1:18000",
         "capacitor://localhost",
         "http://localhost",
         "https://localhost",

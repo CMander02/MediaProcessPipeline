@@ -20,9 +20,10 @@ import threading
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import numpy as np
+if TYPE_CHECKING:
+    import numpy as np
 
 from app.core.paths import get_workspace_paths
 
@@ -72,6 +73,8 @@ def _distance_to_cosine(dist: float) -> float:
 
 
 def _normalize(vec: np.ndarray) -> np.ndarray:
+    import numpy as np
+
     norm = np.linalg.norm(vec)
     if norm < 1e-8:
         return vec.astype(np.float32)
@@ -360,6 +363,8 @@ class VoiceprintStore:
         quality_score: float,
         audio_clip_path: str | None,
     ) -> str:
+        import numpy as np
+
         embedding = np.asarray(embedding, dtype=np.float32).reshape(-1)
         self.configure_embedding_dim(embedding.shape[0])
         if embedding.shape != (self.embedding_dim,):
@@ -413,6 +418,8 @@ class VoiceprintStore:
 
     def match(self, embedding: np.ndarray, top_k: int = 5) -> list[MatchResult]:
         """Find top_k nearest samples by cosine similarity. Caller applies thresholds."""
+        import numpy as np
+
         embedding = np.asarray(embedding, dtype=np.float32).reshape(-1)
         self.configure_embedding_dim(embedding.shape[0])
         if embedding.shape != (self.embedding_dim,):
@@ -500,6 +507,8 @@ class VoiceprintStore:
         """Stored (normalized) embeddings of the given samples."""
         if not sample_ids:
             return {}
+        import numpy as np
+
         conn = self._get_conn()
         rows = conn.execute(
             f"""SELECT m.sample_id, v.embedding FROM sample_meta m

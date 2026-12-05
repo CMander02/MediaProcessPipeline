@@ -7,6 +7,7 @@ from pathlib import Path, PureWindowsPath
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -50,16 +51,34 @@ if _log_file:
 
 config = get_settings()
 
-_NO_STORE_HEADERS = {"Cache-Control": "no-store"}
+_NO_CACHE_HEADERS = {"Cache-Control": "no-cache"}
+_IMMUTABLE_ASSET_HEADERS = {"Cache-Control": "public, max-age=31536000, immutable"}
 
 
-class NoStoreStaticFiles(StaticFiles):
-    """Serve local frontend assets without browser caching stale Vite chunks."""
+class ImmutableStaticFiles(StaticFiles):
+    """Serve content-hashed Vite build assets with immutable HTTP caching."""
 
     async def get_response(self, path: str, scope):
         response = await super().get_response(path, scope)
-        response.headers.update(_NO_STORE_HEADERS)
+        if response.status_code == 200:
+            response.headers.update(_IMMUTABLE_ASSET_HEADERS)
         return response
+
+
+class _SafeGZipMiddleware(GZipMiddleware):
+    """Compress responses while bypassing Server-Sent Events streams."""
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            path = scope.get("path", "")
+            if path.endswith("/events"):
+                await self.app(scope, receive, send)
+                return
+            for header_name, header_value in scope.get("headers", ()):
+                if header_name.lower() == b"accept" and b"text/event-stream" in header_value.lower():
+                    await self.app(scope, receive, send)
+                    return
+        await super().__call__(scope, receive, send)
 
 
 @asynccontextmanager
@@ -119,6 +138,15 @@ async def lifespan(app: FastAPI):
     from app.services.ingestion.ytdlp_version import auto_update_on_startup, warn_if_stale
     from app.core.archive_sync import get_archive_sync_service
 
+    def _sweep_stale_staging_background() -> None:
+        try:
+            from app.api.routes.pipeline import sweep_stale_staging
+            removed = sweep_stale_staging()
+            if removed:
+                logger.info(f"Swept {removed} stale staging dir(s)")
+        except Exception as e:
+            logger.warning(f"Staging sweep failed: {e}")
+
     startup_maintenance = [
         asyncio.create_task(
             run_in_thread(
@@ -130,6 +158,10 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(
             run_in_thread(get_archive_sync_service().reconcile),
             name="archive-sync-reconcile",
+        ),
+        asyncio.create_task(
+            run_in_thread(_sweep_stale_staging_background),
+            name="staging-startup-sweep",
         ),
     ]
 
@@ -148,15 +180,6 @@ async def lifespan(app: FastAPI):
     from app.services.remote_task_worker import get_remote_task_worker
     remote_task_worker = get_remote_task_worker()
     await remote_task_worker.start()
-
-    # Sweep stale upload staging dirs (>24h old, never confirmed by user)
-    try:
-        from app.api.routes.pipeline import sweep_stale_staging
-        removed = sweep_stale_staging()
-        if removed:
-            logger.info(f"Swept {removed} stale staging dir(s)")
-    except Exception as e:
-        logger.warning(f"Staging sweep failed: {e}")
 
     try:
         yield
@@ -192,6 +215,7 @@ app = FastAPI(
 )
 
 app.add_middleware(WorkspaceActivityMiddleware)
+app.add_middleware(_SafeGZipMiddleware, minimum_size=1024)
 
 # CORS middleware
 app.add_middleware(
@@ -293,14 +317,14 @@ def _static_file(path: str) -> Path | None:
 
 
 if _web_dist.is_dir():
-    app.mount("/assets", NoStoreStaticFiles(directory=str(_web_dist / "assets")), name="static")
+    app.mount("/assets", ImmutableStaticFiles(directory=str(_web_dist / "assets")), name="static")
 
 @app.get("/favicon.svg")
 async def favicon():
     file_path = _static_file("favicon.svg")
     if file_path is None or not file_path.is_file():
         return JSONResponse(status_code=404, content={"detail": "Not found"})
-    return FileResponse(file_path, headers=_NO_STORE_HEADERS)
+    return FileResponse(file_path, headers=_NO_CACHE_HEADERS)
 
 @app.get("/{path:path}")
 async def spa_fallback(path: str):
@@ -313,9 +337,9 @@ async def spa_fallback(path: str):
     if file_path is None:
         return JSONResponse(status_code=404, content={"detail": "Not found"})
     if file_path.is_file():
-        return FileResponse(file_path, headers=_NO_STORE_HEADERS)
+        return FileResponse(file_path, headers=_NO_CACHE_HEADERS)
     index = _static_file("index.html")
     if index is None or not index.is_file():
         return JSONResponse(status_code=404, content={"detail": "Not found"})
-    return FileResponse(index, headers=_NO_STORE_HEADERS)
+    return FileResponse(index, headers=_NO_CACHE_HEADERS)
 
