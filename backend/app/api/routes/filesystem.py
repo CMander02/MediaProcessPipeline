@@ -6,7 +6,7 @@ import mimetypes
 import os
 import subprocess
 import sys
-from email.utils import formatdate
+from email.utils import formatdate, parsedate_to_datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -420,17 +420,77 @@ def _parse_range_header(range_header: str | None, file_size: int) -> tuple[int, 
     return start, min(end, file_size - 1)
 
 
-def _media_headers(file_path: Path, content_length: int) -> dict[str, str]:
-    stat = file_path.stat()
+def _media_etag(stat: os.stat_result) -> str:
+    return f'"{stat.st_mtime_ns:x}-{stat.st_size:x}"'
+
+
+def _is_not_modified(request: Request, etag: str, mtime_sec: float) -> bool:
+    if_none_match = request.headers.get("if-none-match")
+    if if_none_match:
+        tags = [part.strip() for part in if_none_match.split(",")]
+        if "*" in tags or etag in tags or f"W/{etag}" in tags:
+            return True
+        return False
+    if_modified_since = request.headers.get("if-modified-since")
+    if if_modified_since:
+        try:
+            since = parsedate_to_datetime(if_modified_since).timestamp()
+            if int(mtime_sec) <= int(since):
+                return True
+        except (TypeError, ValueError, OverflowError):
+            pass
+    return False
+
+
+def _media_headers(
+    file_path: Path,
+    content_length: int,
+    *,
+    stat: os.stat_result | None = None,
+    content_type: str = "",
+) -> dict[str, str]:
+    stat = stat or file_path.stat()
+    cache_control = (
+        "private, max-age=3600, must-revalidate"
+        if content_type.startswith("image/")
+        else "private, no-cache"
+    )
     return {
         "Accept-Ranges": "bytes",
         "Content-Length": str(content_length),
+        "ETag": _media_etag(stat),
         "Last-Modified": formatdate(stat.st_mtime, usegmt=True),
-        "Cache-Control": "no-cache",
+        "Cache-Control": cache_control,
         # Keep media responses inline. Attachment disposition can confuse
         # browser media controls and is not useful for an embedded player.
         "Content-Disposition": "inline",
     }
+
+
+_DATA_ROOT_CACHE: tuple[str, Path] | None = None
+
+
+def _resolved_data_root() -> Path:
+    global _DATA_ROOT_CACHE
+    raw = str(get_runtime_settings().data_root)
+    cached = _DATA_ROOT_CACHE
+    if cached is not None and cached[0] == raw:
+        return cached[1]
+    resolved = Path(raw).resolve()
+    _DATA_ROOT_CACHE = (raw, resolved)
+    return resolved
+
+
+def _resolve_media_path(path: str) -> Path:
+    file_path = Path(path).resolve()
+    data_root = _resolved_data_root()
+    try:
+        file_path.relative_to(data_root)
+    except ValueError:
+        raise HTTPException(status_code=403, detail="Access denied: path outside data directory")
+    if not file_path.exists() or not file_path.is_file():
+        raise HTTPException(status_code=404, detail=f"File not found: {path}")
+    return file_path
 
 
 def _iter_file_range(file_path: Path, start: int, end: int, chunk_size: int = 1024 * 1024):
@@ -450,30 +510,20 @@ async def serve_media(
     request: Request,
     path: str = Query(..., description="Media file path to serve"),
 ):
-    """Serve a media file with correct Content-Type and Range support.
+    """Serve a media file with correct Content-Type, ETag/304, and Range support.
 
     Security: only allows files under data_root.
     """
-    from app.core.settings import get_runtime_settings
-
-    file_path = Path(path).resolve()
-    data_root = Path(get_runtime_settings().data_root).resolve()
-
-    try:
-        file_path.relative_to(data_root)
-    except ValueError:
-        raise HTTPException(status_code=403, detail="Access denied: path outside data directory")
-    if not file_path.exists() or not file_path.is_file():
-        raise HTTPException(status_code=404, detail=f"File not found: {path}")
-
+    file_path = await run_in_thread(_resolve_media_path, path)
     serve_path, content_type = await _prepare_browser_media(file_path)
-    file_size = serve_path.stat().st_size
+    stat = await run_in_thread(serve_path.stat)
+    file_size = stat.st_size
     byte_range = _parse_range_header(request.headers.get("range"), file_size)
 
     if byte_range:
         start, end = byte_range
         content_length = end - start + 1
-        headers = _media_headers(serve_path, content_length)
+        headers = _media_headers(serve_path, content_length, stat=stat, content_type=content_type)
         headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
         if request.method == "HEAD":
             return Response(status_code=206, media_type=content_type, headers=headers)
@@ -484,7 +534,14 @@ async def serve_media(
             headers=headers,
         )
 
-    headers = _media_headers(serve_path, file_size)
+    headers = _media_headers(serve_path, file_size, stat=stat, content_type=content_type)
+    if _is_not_modified(request, headers["ETag"], stat.st_mtime):
+        not_modified_headers = {
+            key: headers[key]
+            for key in ("ETag", "Last-Modified", "Cache-Control")
+        }
+        return Response(status_code=304, headers=not_modified_headers)
+
     if request.method == "HEAD":
         return Response(media_type=content_type, headers=headers)
 

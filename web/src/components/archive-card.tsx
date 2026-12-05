@@ -240,7 +240,7 @@ export function ArchiveCard({
                   draggable={false}
                   src={thumbnailUrl}
                   alt=""
-                  loading="lazy"
+                  loading="eager"
                   decoding="async"
                   onError={() => setImgError(true)}
                   className={thumbnailClassName}

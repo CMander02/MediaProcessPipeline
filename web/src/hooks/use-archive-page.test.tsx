@@ -104,4 +104,16 @@ describe("archive pagination requests", () => {
     await waitFor(() => expect(hook.result.current.page).toBe(1))
     expect(hook.result.current.total).toBe(28)
   })
+
+  it("prefetches adjacent pages when prefetchAdjacent is enabled", async () => {
+    mocks.listPage.mockImplementation(async (value: ArchiveQuery) => result(value.page))
+    const hook = renderHook(
+      (value: ArchiveQuery) => useArchivePage(value, undefined, { prefetchAdjacent: true }),
+      { initialProps: query },
+    )
+    await waitFor(() => expect(hook.result.current.loading).toBe(false))
+    await waitFor(() => expect(mocks.listPage).toHaveBeenCalledWith({ ...query, page: 2 }))
+    hook.rerender({ ...query, page: 2 })
+    expect(hook.result.current.archives[0]?.title).toBe("Page 2")
+  })
 })

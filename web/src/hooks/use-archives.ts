@@ -3,6 +3,7 @@ import { createArchiveRepository } from "@/repositories/archive-repository"
 import type { ArchiveItem } from "@/repositories/archive-types"
 import { usePlatform } from "@/platform/use-platform"
 import { api } from "@/lib/api"
+import type { LibraryFolder } from "@/lib/library-types"
 import { archiveCacheScope, archiveServerKey, rememberArchiveWorkspace } from "@/lib/archive-cache-scope"
 
 export type { ArchiveItem } from "@/repositories/archive-types"
@@ -10,17 +11,29 @@ export type { ArchiveItem } from "@/repositories/archive-types"
 const archiveCache = new Map<string, ArchiveItem[]>()
 const archiveRequests = new Map<string, Promise<ArchiveItem[]>>()
 const preloadedThumbnails = new Set<string>()
-const THUMBNAIL_PRELOAD_LIMIT = 28
+const MAX_PRELOADED_THUMBNAILS = 2000
+const THUMBNAIL_PRELOAD_LIMIT = 40
 
-export function preloadThumbnails(archives: ArchiveItem[]) {
+export function preloadThumbnails(
+  archives: ArchiveItem[],
+  folders?: readonly LibraryFolder[],
+  immediate = false,
+) {
   if (typeof window === "undefined") return
-  const urls = archives
+  const archiveUrls = archives
     .slice(0, THUMBNAIL_PRELOAD_LIMIT)
     .filter((archive) => archive.has_thumbnail !== false)
     .map((archive) => archive.thumbnail_url ?? api.archives.thumbnailUrl(archive.path))
-    .filter((url) => url && !preloadedThumbnails.has(url))
+  const folderUrls = (folders ?? [])
+    .map((folder) => folder.previews?.[0]?.path)
+    .filter((path): path is string => Boolean(path))
+    .map((path) => api.archives.thumbnailUrl(path))
+  const urls = [...archiveUrls, ...folderUrls].filter((url) => url && !preloadedThumbnails.has(url))
   if (!urls.length) return
 
+  if (preloadedThumbnails.size + urls.length > MAX_PRELOADED_THUMBNAILS) {
+    preloadedThumbnails.clear()
+  }
   urls.forEach((url) => preloadedThumbnails.add(url))
   const preload = () => {
     urls.forEach((url) => {
@@ -29,11 +42,15 @@ export function preloadThumbnails(archives: ArchiveItem[]) {
       image.src = url
     })
   }
+  if (immediate) {
+    preload()
+    return
+  }
   const requestIdle = (window as unknown as {
     requestIdleCallback?: (callback: IdleRequestCallback, options?: IdleRequestOptions) => number
   }).requestIdleCallback
   if (requestIdle) {
-    requestIdle(preload, { timeout: 800 })
+    requestIdle(preload, { timeout: 200 })
   } else {
     globalThis.setTimeout(preload, 0)
   }

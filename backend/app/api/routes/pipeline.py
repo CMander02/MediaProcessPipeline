@@ -5,6 +5,8 @@ import logging
 import re
 import shutil
 import subprocess
+import threading
+import time
 import urllib.request
 from pathlib import Path
 
@@ -78,6 +80,34 @@ _ALLOWED_MEDIA_EXTS = {
 _THUMBNAIL_MAX_BYTES = 12 * 1024 * 1024
 _RAW_IMAGE_FALLBACK_MAX_BYTES = 1024 * 1024
 _THUMBNAIL_CACHE_HEADERS = {"Cache-Control": "private, max-age=604800"}
+_REMOTE_THUMB_FAILURE_TTL_SEC = 6 * 3600.0
+_REMOTE_THUMB_FAILURE_LOCK = threading.Lock()
+_REMOTE_THUMB_FAILURES: dict[tuple[str, str], float] = {}
+
+
+def clear_thumbnail_failure_cache() -> None:
+    with _REMOTE_THUMB_FAILURE_LOCK:
+        _REMOTE_THUMB_FAILURES.clear()
+
+
+def _is_remote_thumb_failed(archive_dir: Path, url: str) -> bool:
+    key = (str(archive_dir), url)
+    with _REMOTE_THUMB_FAILURE_LOCK:
+        failed_at = _REMOTE_THUMB_FAILURES.get(key)
+        if failed_at is None:
+            return False
+        if time.monotonic() - failed_at < _REMOTE_THUMB_FAILURE_TTL_SEC:
+            return True
+        _REMOTE_THUMB_FAILURES.pop(key, None)
+        return False
+
+
+def _mark_remote_thumb_failed(archive_dir: Path, url: str) -> None:
+    key = (str(archive_dir), url)
+    with _REMOTE_THUMB_FAILURE_LOCK:
+        if len(_REMOTE_THUMB_FAILURES) >= 2048:
+            _REMOTE_THUMB_FAILURES.pop(next(iter(_REMOTE_THUMB_FAILURES)))
+        _REMOTE_THUMB_FAILURES[key] = time.monotonic()
 
 
 def _read_archive_metadata(archive_dir: Path) -> dict[str, Any]:
@@ -544,58 +574,68 @@ async def rename_archive(req: ArchiveRenameRequest):
     return {"success": True, "title": new_title}
 
 
-@router.get("/archives/thumbnail")
-async def archive_thumbnail(path: str):
-    """Get or generate a thumbnail for an archive directory.
+_DATA_ROOT_CACHE: tuple[str, Path] | None = None
 
-    Uses a cached low-resolution thumbnail when available. Otherwise it tries
-    local cover art, image-note content, platform cover URL, then video frame.
-    """
+
+def _resolved_data_root() -> Path:
+    global _DATA_ROOT_CACHE
+    raw = str(get_runtime_settings().data_root)
+    cached = _DATA_ROOT_CACHE
+    if cached is not None and cached[0] == raw:
+        return cached[1]
+    resolved = Path(raw).resolve()
+    _DATA_ROOT_CACHE = (raw, resolved)
+    return resolved
+
+
+def _resolve_archive_thumbnail(path: str) -> tuple[Path, str]:
+    """Resolve or generate an archive thumbnail off the asyncio event loop."""
     archive_dir = Path(path)
     if not archive_dir.is_dir():
         raise HTTPException(404, "Archive directory not found")
 
     # Security: only allow paths under data_root
-    rt = get_runtime_settings()
-    data_root = Path(rt.data_root).resolve()
+    data_root = _resolved_data_root()
     try:
-        archive_dir.resolve().relative_to(data_root)
+        resolved_dir = archive_dir.resolve()
+        resolved_dir.relative_to(data_root)
     except ValueError:
         raise HTTPException(403, "Cannot access paths outside data directory")
 
-    cached = archive_dir / "thumbnail.jpg"
+    cached = resolved_dir / "thumbnail.jpg"
     if cached.exists():
-        return FileResponse(cached, media_type="image/jpeg", headers=_THUMBNAIL_CACHE_HEADERS)
+        return cached, "image/jpeg"
 
-    for candidate in ["cover.jpg", "cover.png", "cover.webp"]:
-        cover = archive_dir / candidate
+    for candidate in ("cover.jpg", "cover.png", "cover.webp"):
+        cover = resolved_dir / candidate
         if cover.exists():
-            thumb = await run_in_thread(create_image_thumbnail, cover, archive_dir)
+            thumb = create_image_thumbnail(cover, resolved_dir)
             if thumb:
-                return FileResponse(thumb, media_type="image/jpeg", headers=_THUMBNAIL_CACHE_HEADERS)
+                return thumb, "image/jpeg"
             if _can_return_raw_image(cover):
-                return FileResponse(cover, media_type=image_media_type(cover), headers=_THUMBNAIL_CACHE_HEADERS)
+                return cover, image_media_type(cover)
             break
 
-    first_image = first_image_note_image(archive_dir)
+    first_image = first_image_note_image(resolved_dir)
     if first_image:
-        thumb = await run_in_thread(create_image_thumbnail, first_image, archive_dir)
+        thumb = create_image_thumbnail(first_image, resolved_dir)
         if thumb:
-            return FileResponse(thumb, media_type="image/jpeg", headers=_THUMBNAIL_CACHE_HEADERS)
+            return thumb, "image/jpeg"
         if _can_return_raw_image(first_image):
-            return FileResponse(first_image, media_type=image_media_type(first_image), headers=_THUMBNAIL_CACHE_HEADERS)
+            return first_image, image_media_type(first_image)
 
-    meta = _read_archive_metadata(archive_dir)
+    meta = _read_archive_metadata(resolved_dir)
     remote_thumb = _first_thumbnail_url(meta)
-    if remote_thumb:
-        thumb = await run_in_thread(_cache_remote_thumbnail, remote_thumb, archive_dir)
+    if remote_thumb and not _is_remote_thumb_failed(resolved_dir, remote_thumb):
+        thumb = _cache_remote_thumbnail(remote_thumb, resolved_dir)
         if thumb:
-            return FileResponse(thumb, media_type="image/jpeg", headers=_THUMBNAIL_CACHE_HEADERS)
+            return thumb, "image/jpeg"
+        _mark_remote_thumb_failed(resolved_dir, remote_thumb)
 
     # Try to find video in archive directory
     video_exts = {".mp4", ".mkv", ".avi", ".webm", ".mov"}
     video_file = None
-    for f in archive_dir.iterdir():
+    for f in resolved_dir.iterdir():
         if f.is_file() and f.suffix.lower() in video_exts:
             video_file = f
             break
@@ -614,10 +654,9 @@ async def archive_thumbnail(path: str):
         raise HTTPException(404, "No thumbnail or video found")
 
     # Generate thumbnail via ffmpeg
-    thumb_path = archive_dir / "thumbnail.jpg"
+    thumb_path = resolved_dir / "thumbnail.jpg"
     try:
-        await run_in_thread(
-            subprocess.run,
+        subprocess.run(
             [
                 "ffmpeg", "-y", "-ss", "3", "-i", str(video_file),
                 "-vframes", "1", "-vf", "scale=480:-2",
@@ -625,15 +664,27 @@ async def archive_thumbnail(path: str):
             ],
             capture_output=True,
             timeout=15,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except Exception as e:
         logger.warning(f"ffmpeg thumbnail failed: {e}")
         raise HTTPException(500, "Thumbnail generation failed")
 
     if thumb_path.exists():
-        return FileResponse(thumb_path, media_type="image/jpeg", headers=_THUMBNAIL_CACHE_HEADERS)
+        return thumb_path, "image/jpeg"
 
     raise HTTPException(500, "Thumbnail generation produced no output")
+
+
+@router.get("/archives/thumbnail")
+async def archive_thumbnail(path: str):
+    """Get or generate a thumbnail for an archive directory.
+
+    Uses a cached low-resolution thumbnail when available. Otherwise it tries
+    local cover art, image-note content, platform cover URL, then video frame.
+    """
+    file_path, media_type = await run_in_thread(_resolve_archive_thumbnail, path)
+    return FileResponse(file_path, media_type=media_type, headers=_THUMBNAIL_CACHE_HEADERS)
 
 
 @router.post("/cleanup/{task_id}")

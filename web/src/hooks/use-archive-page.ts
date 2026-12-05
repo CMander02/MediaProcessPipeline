@@ -32,7 +32,16 @@ function mergePages(results: ArchivePage[]): ArchivePage {
   return { ...first, archives: [...archives.values()], folders: [...folders.values()], entries: [...entries.values()] }
 }
 
-export function useArchivePage(query: ArchiveQuery, infiniteView?: string) {
+export interface ArchivePageOptions {
+  prefetchAdjacent?: boolean
+}
+
+export function useArchivePage(
+  query: ArchiveQuery,
+  infiniteView?: string,
+  options?: ArchivePageOptions,
+) {
+  const prefetchAdjacent = Boolean(options?.prefetchAdjacent) && !infiniteView
   const platform = usePlatform()
   const repository = useMemo(() => createArchiveRepository(platform), [platform])
   const [generation, setGeneration] = useState(0)
@@ -96,7 +105,7 @@ export function useArchivePage(query: ArchiveQuery, infiniteView?: string) {
       cachedRef.current = next
       setSnapshot({ key: requestKey, cached: next })
       setError(null)
-      if (!silent) preloadThumbnails(first.archives)
+      if (!silent) preloadThumbnails(first.archives, first.folders, true)
     } catch (reason) {
       if (activeKey.current === requestKey) setError({ key: requestKey, message: String(reason) })
     } finally {
@@ -113,6 +122,58 @@ export function useArchivePage(query: ArchiveQuery, infiniteView?: string) {
 
   useEffect(() => { void refresh() }, [refresh])
   useEffect(() => { if (platform.isNative) repository.triggerSync() }, [platform.isNative, repository])
+
+  useEffect(() => {
+    if (!prefetchAdjacent || !data || data.total <= query.page_size) return
+    const totalPages = Math.max(1, Math.ceil(data.total / query.page_size))
+    const adjacentPages = [data.page + 1, data.page - 1].filter(
+      (target) => target >= 1 && target <= totalPages && target !== data.page,
+    )
+    if (adjacentPages.length === 0) return
+
+    let cancelled = false
+    const timer = window.setTimeout(() => {
+      if (cancelled) return
+      const baseQuery: ArchiveQuery = JSON.parse(queryKey)
+      const scope = archiveCacheScope(server)
+      for (const targetPage of adjacentPages) {
+        const nextQuery: ArchiveQuery = { ...baseQuery, page: targetPage }
+        const nextQueryKey = JSON.stringify(nextQuery)
+        const targetCacheKey = `${scope}:${platform.kind}:${viewKey}:${nextQueryKey}`
+        const existing = pages.get(targetCacheKey)
+        if (existing) {
+          preloadThumbnails(existing.value.archives, existing.value.folders)
+          continue
+        }
+        const reqKey = `${scope}:${platform.kind}:${nextQueryKey}`
+        let request = requests.get(reqKey)
+        if (!request) {
+          request = repository.listPage(nextQuery)
+          requests.set(reqKey, request)
+          const clear = () => { if (requests.get(reqKey) === request) requests.delete(reqKey) }
+          void request.then(clear, clear)
+        }
+        void request.then((adjacentResult) => {
+          if (cancelled) return
+          const resolvedScope = platform.isNative && adjacentResult.workspace_id === "offline"
+            ? archiveCacheScope(server)
+            : rememberArchiveWorkspace(server, adjacentResult.workspace_id)
+          const resolvedCacheKey = `${resolvedScope}:${platform.kind}:${viewKey}:${nextQueryKey}`
+          pages.delete(resolvedCacheKey)
+          pages.set(resolvedCacheKey, { value: adjacentResult, pageCount: 1 })
+          if (pages.size > MAX_CACHED_PAGES) {
+            const oldest = pages.keys().next().value
+            if (oldest !== undefined) pages.delete(oldest)
+          }
+          preloadThumbnails(adjacentResult.archives, adjacentResult.folders)
+        }).catch(() => undefined)
+      }
+    }, 120)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [data, platform.isNative, platform.kind, prefetchAdjacent, query.page_size, queryKey, repository, server, viewKey])
 
   useEffect(() => {
     const changed = (event: Event) => {

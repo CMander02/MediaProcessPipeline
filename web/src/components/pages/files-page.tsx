@@ -105,7 +105,7 @@ export function FilesPage({
   const folderScope = all ? {} : folderId ? { folder_id: folderId } : { unclassified: true, include_folders: true }
   const query = { page, page_size: pageSize, ...folderScope }
   const { archives, folders: pageFolders = EMPTY_FOLDERS, entries, total, archiveTotal = total, loading, error, indexing, lastReconciledAt, facets,
-    refresh, removeArchive } = useArchivePage({ ...query, ...archiveQueryFilters(filters) })
+    refresh, removeArchive } = useArchivePage({ ...query, ...archiveQueryFilters(filters) }, undefined, { prefetchAdjacent: true })
   const [checking, setChecking] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<{ title: string; path: string; taskId?: string; taskDelete?: boolean } | null>(null)
   const [retentionTarget, setRetentionTarget] = useState<{ title: string; path: string } | null>(null)
