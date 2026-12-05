@@ -3,12 +3,91 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 from uuid import uuid4
 
 from app.core.content_identity import archive_content_key, task_content_key
-from app.core.database import _db_lock, _get_conn, _row_to_task
+from app.core.database import _database_root, _db_lock, _get_conn, _row_to_task
 from app.core.workspace_lifecycle import uses_workspace
+
+
+@dataclass(slots=True)
+class _LightTask:
+    """Minimal task projection for library grouping and folder directory views."""
+
+    id: str
+    status: str
+    source: str
+    created_at: str
+    updated_at: str
+    completed_at: str | None
+    options: dict[str, Any]
+    result: dict[str, Any] | None
+
+
+def _iso_str(value: Any) -> str:
+    if not value:
+        return ''
+    return value if isinstance(value, str) else value.isoformat()
+
+
+def load_light_tasks(conn) -> dict[str, _LightTask]:
+    """Load only identity and timestamp fields from tasks without deserializing full payloads."""
+    tasks: dict[str, _LightTask] = {}
+    rows = conn.execute(
+        "SELECT id, status, source, created_at, updated_at, completed_at, "
+        "CASE WHEN options IS NOT NULL AND json_valid(options) "
+        "THEN json_extract(options, '$.content_key') END AS opt_content_key, "
+        "CASE WHEN options IS NOT NULL AND json_valid(options) "
+        "THEN json_extract(options, '$.archive_id') END AS opt_archive_id, "
+        "CASE WHEN result IS NOT NULL AND json_valid(result) "
+        "THEN json_extract(result, '$.metadata.content_key') END AS meta_content_key, "
+        "CASE WHEN result IS NOT NULL AND json_valid(result) "
+        "THEN json_extract(result, '$.metadata.source_url') END AS meta_source_url, "
+        "CASE WHEN result IS NOT NULL AND json_valid(result) "
+        "THEN json_extract(result, '$.metadata.archive_id') END AS meta_archive_id, "
+        "CASE WHEN result IS NOT NULL AND json_valid(result) "
+        "THEN json_extract(result, '$.metadata.extra.bvid') END AS meta_bvid, "
+        "CASE WHEN result IS NOT NULL AND json_valid(result) "
+        "THEN json_extract(result, '$.metadata.extra.page_number') END AS meta_page_number "
+        "FROM tasks"
+    )
+    for row in rows:
+        options: dict[str, Any] = {}
+        if row['opt_content_key'] is not None:
+            options['content_key'] = row['opt_content_key']
+        if row['opt_archive_id'] is not None:
+            options['archive_id'] = row['opt_archive_id']
+
+        meta: dict[str, Any] = {}
+        if row['meta_content_key'] is not None:
+            meta['content_key'] = row['meta_content_key']
+        if row['meta_source_url'] is not None:
+            meta['source_url'] = row['meta_source_url']
+        if row['meta_archive_id'] is not None:
+            meta['archive_id'] = row['meta_archive_id']
+        extra: dict[str, Any] = {}
+        if row['meta_bvid'] is not None:
+            extra['bvid'] = row['meta_bvid']
+        if row['meta_page_number'] is not None:
+            extra['page_number'] = row['meta_page_number']
+        if extra:
+            meta['extra'] = extra
+
+        task_id = str(row['id'])
+        tasks[task_id] = _LightTask(
+            id=task_id,
+            status=str(row['status'] or ''),
+            source=row['source'] or '',
+            created_at=row['created_at'] or '',
+            updated_at=row['updated_at'] or '',
+            completed_at=row['completed_at'],
+            options=options,
+            result={'metadata': meta} if meta else None,
+        )
+    return tasks
 
 
 def _now():
@@ -28,9 +107,9 @@ def processing_time(item=None, task=None) -> str:
     from app.core.archive_index import timestamp
 
     if task:
-        values = [task.created_at.isoformat(), task.updated_at.isoformat()]
+        values = [_iso_str(task.created_at), _iso_str(task.updated_at)]
         if task.completed_at:
-            values.append(task.completed_at.isoformat())
+            values.append(_iso_str(task.completed_at))
     else:
         item = item or {}
         values = [item.get('last_processed_at') or '', item.get('created_at') or '']
@@ -47,11 +126,23 @@ def content_processing_time(entry) -> str:
 
 def _cover_item(key, entry):
     """The archive whose thumbnail stands for one content entry."""
+    archives = entry['archives']
+    if not archives:
+        return None
     from copy import deepcopy
-    from app.core.library_batch import _representative
+    from app.core.archive_sync import ArchiveSyncService
+    from app.core.library_batch import _RANK
 
-    # Decoding paths mutates snapshots; the catalog stays reusable.
-    item, _ = _representative({'archives': deepcopy(entry['archives']), 'tasks': entry['tasks']})
+    best = max(
+        archives,
+        key=lambda item: (
+            _RANK.get(str((item.get('metadata') or {}).get('status') or ('processing' if item.get('processing') else 'completed')), 0),
+            str(item.get('created_at') or ''),
+            str(item.get('archive_id') or ''),
+        ),
+    )
+    # Decoding paths mutates snapshots; clone only the single chosen representative.
+    item = ArchiveSyncService.decode_snapshot(deepcopy(best), _database_root())
     if not item or not item.get('path'):
         return None
     return {'content_key': key, 'archive_id': item.get('archive_id'), 'path': item['path'],
@@ -61,7 +152,7 @@ def _cover_item(key, entry):
 def folder_directory(conn, contents=None):
     from app.core.archive_index import timestamp
 
-    contents = catalog(conn) if contents is None else contents
+    contents = light_catalog(conn) if contents is None else contents
     mapping = {row['content_key']: row['folder_id'] for row in conn.execute('SELECT * FROM library_folder_members')}
     folders = {row['id']: {**dict(row), 'count': 0, 'last_processed_at': ''}
                for row in conn.execute('SELECT * FROM library_folders')}
@@ -205,9 +296,9 @@ def require_folder(conn, folder_id):
     return dict(row)
 
 
-def catalog(conn) -> dict:
-    """Include historical tasks without visible archives, as well as standalone archives."""
-    tasks = {str(row['id']): _row_to_task(row) for row in conn.execute('SELECT * FROM tasks')}
+def _build_catalog(conn, tasks: dict[str, Any]) -> dict:
+    from app.core.task_import import _archive_identity
+
     contents = {}
     linked = {}
     for row in conn.execute('SELECT archive_id,task_id,snapshot FROM archive_sync_index WHERE deleted=0'):
@@ -219,13 +310,23 @@ def catalog(conn) -> dict:
         entry = contents.setdefault(key, {'archives': [], 'tasks': []})
         entry['archives'].append(item)
         if task:
-            from app.core.task_import import _archive_identity
             if _archive_identity(task, item.get('metadata') or {})[1]:
                 linked[task_id] = key
     for task_id, task in tasks.items():
         key = linked.get(task_id) or task_content_key(task)
         contents.setdefault(key, {'archives': [], 'tasks': []})['tasks'].append(task)
     return contents
+
+
+def light_catalog(conn) -> dict:
+    """Catalog backed by lightweight task projections (no full Task deserialization)."""
+    return _build_catalog(conn, load_light_tasks(conn))
+
+
+def catalog(conn) -> dict:
+    """Include historical tasks without visible archives, as well as standalone archives."""
+    tasks = {str(row['id']): _row_to_task(row) for row in conn.execute('SELECT * FROM tasks')}
+    return _build_catalog(conn, tasks)
 
 
 def save_membership(conn, key, folder_id, origin, added_at):
@@ -308,7 +409,7 @@ class LibraryService:
     @uses_workspace
     def key_for_task(self, task_id):
         with _db_lock:
-            for key, entry in catalog(_get_conn()).items():
+            for key, entry in light_catalog(_get_conn()).items():
                 if any(str(task.id) == task_id for task in entry['tasks']):
                     return {'content_key': key}
         raise LookupError('content_not_found')
@@ -324,15 +425,13 @@ class LibraryService:
 
     @uses_workspace
     def directory(self):
-        from pathlib import Path
-        from app.core.settings import get_runtime_settings
         with _db_lock:
             conn = _get_conn()
-            contents = catalog(conn)
+            contents = light_catalog(conn)
             mapping = {row['content_key']: row['folder_id'] for row in conn.execute('SELECT * FROM library_folder_members')}
             folders = folder_directory(conn, contents)
             archive_keys = {item['archive_id']: key for key, entry in contents.items() for item in entry['archives']}
-            return {'workspace_id': str(Path(get_runtime_settings().data_root).resolve()),
+            return {'workspace_id': str(_database_root()),
                     'folders': folders, 'members': mapping, 'archive_keys': archive_keys,
                     'processed_at': {key: content_processing_time(entry) for key, entry in contents.items()},
                     'unclassified_count': sum(not mapping.get(key) for key in contents),
@@ -456,7 +555,7 @@ class LibraryService:
         with _db_lock, _get_conn() as conn:
             if folder_id is not None:
                 require_folder(conn, folder_id)
-            existing = catalog(conn)
+            existing = light_catalog(conn)
             results = []
             for key in dict.fromkeys(keys):
                 if key not in existing:
@@ -523,7 +622,7 @@ class LibraryService:
     def sync_snapshot(self):
         with _db_lock:
             conn = _get_conn()
-            contents = catalog(conn)
+            contents = light_catalog(conn)
             members = [dict(row) for row in conn.execute('SELECT * FROM library_folder_members')]
             mapping = {member['content_key']: member['folder_id'] for member in members}
             return {'library_revision': revision(conn),
@@ -545,7 +644,7 @@ class LibraryService:
         with task_write_transaction() as conn:
             archive_keys = {}
             if any(member.archive_id for member in payload.members) or any(cover.archive_id for cover in payload.covers):
-                archive_keys = {item['archive_id']: key for key, entry in catalog(conn).items()
+                archive_keys = {item['archive_id']: key for key, entry in light_catalog(conn).items()
                                 for item in entry['archives']}
             before = revision(conn)
             mapping = merge_push(conn, payload, archive_keys)

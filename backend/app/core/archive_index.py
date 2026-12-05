@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
+import threading
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from functools import cmp_to_key
+from functools import cmp_to_key, lru_cache
 from urllib.parse import parse_qs, urlsplit
 
 
@@ -99,7 +102,8 @@ def backfill_query_fields(conn) -> None:
     conn.commit()
 
 
-def register_title_collation(conn):
+@lru_cache(maxsize=1)
+def _title_comparator():
     # Use the operating system's Chinese collation on the Windows desktop.
     if os.name == "nt":
         import ctypes
@@ -127,6 +131,11 @@ def register_title_collation(conn):
         def collate(left, right):
             return locale.strcoll(left, right)
 
+    return collate
+
+
+def register_title_collation(conn):
+    collate = _title_comparator()
     conn.create_collation("ARCHIVE_TITLE", collate)
     return collate
 
@@ -224,31 +233,91 @@ class LibraryGroups:
     processed_at: dict[str, str] = field(default_factory=dict)
 
 
-def library_groups(conn) -> LibraryGroups:
-    from app.core.content_identity import archive_content_key
-    from app.core.database import _row_to_task
-    from app.core.library import processing_time
+@dataclass
+class _LibrarySnapshot:
+    groups: LibraryGroups
+    folder_map: dict[str, str | None]
+    all_folders: list[dict]
+    processed_times: dict[str, float]
+    processed_times_json: str
+    hidden_ids_json: str
+    members_ids_json: str
+    library_revision: int
+    facets_cache: dict[tuple, dict] = field(default_factory=dict)
+    archive_total_cache: dict[tuple, int] = field(default_factory=dict)
 
-    tasks = {str(row['id']): _row_to_task(row) for row in conn.execute('SELECT * FROM tasks')}
+
+_SNAPSHOT_CACHE_LOCK = threading.Lock()
+_SNAPSHOT_CACHE: dict[tuple, _LibrarySnapshot] = {}
+_SNAPSHOT_CACHE_MAX = 4
+
+
+def clear_library_snapshot_cache() -> None:
+    with _SNAPSHOT_CACHE_LOCK:
+        _SNAPSHOT_CACHE.clear()
+
+
+def _snapshot_cache_key(conn) -> tuple:
+    from app.core.database import _database_root
+
+    meta = conn.execute(
+        "SELECT "
+        "(SELECT current_revision FROM archive_sync_meta WHERE id=1), "
+        "(SELECT revision FROM library_meta WHERE id=1)"
+    ).fetchone()
+    data_version = conn.execute("PRAGMA data_version").fetchone()[0]
+    return (
+        id(conn),
+        conn.total_changes,
+        data_version,
+        meta[0] if meta else 0,
+        meta[1] if meta else 0,
+        str(_database_root()),
+        int(time.monotonic() // 300),
+    )
+
+
+def _build_library_snapshot(conn) -> _LibrarySnapshot:
+    from app.core.content_identity import archive_content_key, task_content_key
+    from app.core.library import folder_directory, load_light_tasks, processing_time, revision
+    from app.core.task_import import _archive_identity
+
+    tasks = load_light_tasks(conn)
     rows = conn.execute(
-        f"SELECT archive_id, processing, created_at, {_META_STATUS} AS meta_status, "
-        "snapshot, task_id, json_extract(snapshot, '$.metadata.source_url') AS source_url "
+        "SELECT archive_id, processing, created_at, snapshot, task_id "
         "FROM archive_sync_index WHERE deleted=0"
     ).fetchall()
+
     groups = LibraryGroups()
+    contents: dict[str, dict] = {}
+    linked: dict[str, str] = {}
+
     for row in rows:
         item = json.loads(row['snapshot'])
-        item['archive_id'] = row['archive_id']
-        task = tasks.get(str(item.get('task_id') or row['task_id'] or ''))
+        archive_id = row['archive_id']
+        item['archive_id'] = archive_id
+        task_id = str(item.get('task_id') or row['task_id'] or '')
+        task = tasks.get(task_id)
         key = archive_content_key(item, task)
-        groups.content_keys[row['archive_id']] = key
-        groups.processed_at[row['archive_id']] = processing_time(item, task)
+        groups.content_keys[archive_id] = key
+        groups.processed_at[archive_id] = processing_time(item, task)
+        meta = item.get('metadata') or {}
+        meta_status = meta.get('status') or ''
         if key:
             groups.by_key.setdefault(key, []).append({
-                "archive_id": row["archive_id"],
-                "bucket": status_bucket(row["processing"], row["meta_status"]),
+                "archive_id": archive_id,
+                "bucket": status_bucket(row["processing"], meta_status),
                 "created_at": row["created_at"] or 0,
             })
+        entry = contents.setdefault(key, {'archives': [], 'tasks': []})
+        entry['archives'].append(item)
+        if task and _archive_identity(task, meta)[1]:
+            linked[task_id] = key
+
+    for task_id, task in tasks.items():
+        key = linked.get(task_id) or task_content_key(task)
+        contents.setdefault(key, {'archives': [], 'tasks': []})['tasks'].append(task)
+
     for members in groups.by_key.values():
         latest = max((groups.processed_at[item['archive_id']] for item in members), key=timestamp)
         for item in members:
@@ -261,7 +330,41 @@ def library_groups(conn) -> LibraryGroups:
             groups.members.add(item["archive_id"])
             if item["archive_id"] != best["archive_id"]:
                 groups.hidden.add(item["archive_id"])
-    return groups
+
+    folder_map = {
+        row['content_key']: row['folder_id']
+        for row in conn.execute('SELECT content_key,folder_id FROM library_folder_members')
+    }
+    all_folders = folder_directory(conn, contents)
+    processed_times = {key: timestamp(value) for key, value in groups.processed_at.items()}
+    return _LibrarySnapshot(
+        groups=groups,
+        folder_map=folder_map,
+        all_folders=all_folders,
+        processed_times=processed_times,
+        processed_times_json=json.dumps(processed_times),
+        hidden_ids_json=_ids_param(groups.hidden) if groups.hidden else "[]",
+        members_ids_json=_ids_param(groups.members),
+        library_revision=revision(conn),
+    )
+
+
+def _get_library_snapshot(conn) -> _LibrarySnapshot:
+    key = _snapshot_cache_key(conn)
+    with _SNAPSHOT_CACHE_LOCK:
+        cached = _SNAPSHOT_CACHE.get(key)
+    if cached is not None:
+        return cached
+    snapshot = _build_library_snapshot(conn)
+    with _SNAPSHOT_CACHE_LOCK:
+        if len(_SNAPSHOT_CACHE) >= _SNAPSHOT_CACHE_MAX:
+            _SNAPSHOT_CACHE.pop(next(iter(_SNAPSHOT_CACHE)))
+        _SNAPSHOT_CACHE[key] = snapshot
+    return snapshot
+
+
+def library_groups(conn) -> LibraryGroups:
+    return _get_library_snapshot(conn).groups
 
 
 def _ids_param(ids) -> str:
@@ -369,8 +472,7 @@ def query_library(
         duplicates = True
     filters = {"search": search, "media": media, "source": source, "status": status,
                "duplicates": bool(duplicates)}
-    groups = library_groups(conn)
-    from app.core.library import folder_directory, require_folder, revision
+    from app.core.library import require_folder
 
     if folder_id and unclassified:
         raise ValueError('folder_id 与 unclassified 不能同时使用')
@@ -378,13 +480,23 @@ def query_library(
         raise ValueError('include_folders 只能用于未分类根目录')
     if folder_id:
         require_folder(conn, folder_id)
-    folder_map = {row['content_key']: row['folder_id'] for row in conn.execute('SELECT content_key,folder_id FROM library_folder_members')}
+
+    snapshot = _get_library_snapshot(conn)
+    groups = snapshot.groups
+    folder_map = snapshot.folder_map
     if folder_id or unclassified:
         filters['scope_ids'] = {archive_id for archive_id, key in groups.content_keys.items()
                                 if (folder_map.get(key) == folder_id if folder_id else not folder_map.get(key))}
+    filter_cache_key = (
+        search, tuple(media), tuple(source), tuple(status),
+        bool(duplicates), folder_id, bool(unclassified), bool(include_folders),
+    )
     clause, values = _conditions(groups, **filters)
-    archive_total = _count(conn, clause, values)
-    all_folders = folder_directory(conn) if include_folders else []
+    archive_total = snapshot.archive_total_cache.get(filter_cache_key)
+    if archive_total is None:
+        archive_total = _count(conn, clause, values)
+        snapshot.archive_total_cache[filter_cache_key] = archive_total
+    all_folders = snapshot.all_folders if include_folders else []
     folders = [folder for folder in all_folders if not search.strip() or search.lower() in folder['name'].lower()]
     total = archive_total + len(folders)
     page = max(1, min(page, max(1, (total + page_size - 1) // page_size))) if offset is None else max(1, page)
@@ -395,10 +507,10 @@ def query_library(
         else f"processing DESC, {ORDERING[sort]}"
     )
     start = (page - 1) * page_size if offset is None else max(0, offset)
-    processed_times = {key: timestamp(value) for key, value in groups.processed_at.items()}
+    processed_times = snapshot.processed_times
     join = ' LEFT JOIN processed_times last_processed ON last_processed.key=archive_id' if sort == 'processed_desc' and not filters['duplicates'] else ''
     prefix = 'WITH processed_times AS MATERIALIZED (SELECT key,CAST(value AS REAL) processing_at FROM json_each(?)) ' if join else ''
-    query_values = (json.dumps(processed_times), *values) if join else tuple(values)
+    query_values = (snapshot.processed_times_json, *values) if join else tuple(values)
     rows = conn.execute(
         prefix + "SELECT archive_id, snapshot, title, created_at, published_at FROM archive_sync_index" + join + " WHERE "
         + clause
@@ -407,7 +519,7 @@ def query_library(
     ).fetchall()
     entries = None
     if include_folders:
-        compare_title = register_title_collation(conn)
+        compare_title = _title_comparator()
         combined = [dict(row, kind='archive', id=row['archive_id'], processed=processed_times[row['archive_id']]) for row in rows]
         combined.extend({'kind': 'folder', 'id': folder['id'], 'title': folder['name'],
                          'created_at': timestamp(folder['created_at']),
@@ -431,10 +543,14 @@ def query_library(
         chosen_archives = {item['id'] for item in chosen if item['kind'] == 'archive'}
         chosen_folders = {item['id'] for item in chosen if item['kind'] == 'folder'}
         rows = [row for row in rows if row['archive_id'] in chosen_archives]
-        folders = [folder for folder in folders if folder['id'] in chosen_folders]
-    facets = _facets(conn, groups, **filters)
-    if include_folders:
-        facets['total'] += len(all_folders)
+        folders = [copy.deepcopy(folder) for folder in folders if folder['id'] in chosen_folders]
+    cached_facets = snapshot.facets_cache.get(filter_cache_key)
+    if cached_facets is None:
+        cached_facets = _facets(conn, groups, **filters)
+        if include_folders:
+            cached_facets['total'] += len(all_folders)
+        snapshot.facets_cache[filter_cache_key] = cached_facets
+    facets = copy.deepcopy(cached_facets)
     return {
         "rows": rows,
         "total": total,
@@ -447,7 +563,7 @@ def query_library(
         "facets": facets,
         'content_keys': groups.content_keys,
         'folder_map': folder_map,
-        'library_revision': revision(conn),
+        'library_revision': snapshot.library_revision,
         'processed_at': groups.processed_at,
         'archive_total': archive_total,
         'folders': folders,

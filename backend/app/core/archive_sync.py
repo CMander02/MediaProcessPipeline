@@ -23,7 +23,7 @@ from fastapi import HTTPException, UploadFile
 
 from app.core.workspace_lifecycle import uses_workspace
 
-from app.core.database import _db_lock, _get_conn
+from app.core.database import _database_root, _db_lock, _get_conn
 from app.core.paths import iter_archive_directories, encode_workspace_paths, decode_workspace_paths
 from app.core.settings import get_runtime_settings
 from app.services.archiving.archive import get_archive_service
@@ -193,7 +193,7 @@ class ArchiveSyncService:
         row = _get_conn().execute(
             "SELECT current_revision,last_reconciled_at FROM archive_sync_meta WHERE id=1"
         ).fetchone()
-        return {"workspace_id": str(Path(get_runtime_settings().data_root).resolve()),
+        return {"workspace_id": str(_database_root()),
                 "instance_id": self.instance_id,
                 "revision": row["current_revision"], "last_reconciled_at": row["last_reconciled_at"],
                 "indexing": self._indexing}
@@ -210,7 +210,7 @@ class ArchiveSyncService:
                                    media=media, source=source, sort=sort, status=status,
                                    duplicates=duplicates, folder_id=folder_id, unclassified=unclassified, offset=offset,
                                    include_folders=include_folders)
-        root = Path(get_runtime_settings().data_root).resolve()
+        root = _database_root()
         archives = []
         for row in result["rows"]:
             item = self.decode_snapshot(json.loads(row["snapshot"]), root)

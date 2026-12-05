@@ -59,7 +59,12 @@ class RemoteTaskWorker:
         store = get_task_store()
         queue = get_task_queue()
         if self.active is None:
-            for candidate in store.list(limit=10000):
+            candidates = (
+                store.find_remote_origin_tasks(server)
+                if hasattr(store, "find_remote_origin_tasks")
+                else store.list(limit=10000)
+            )
+            for candidate in candidates:
                 origin = candidate.options.get(execution.ORIGIN, {})
                 if (origin.get("server_url") == server and not origin.get("settled")
                         and not RemoteArchiveUploadService._already_uploaded(candidate, server)):

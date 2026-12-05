@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 # DB path - resolved at init time from settings
 _db_path: Path | None = None
 _db_root: Path | None = None
+_resolved_root_cache: tuple[str, Path] | None = None
 _connection: sqlite3.Connection | None = None
 _db_lock = threading.Lock()  # Serialize all DB writes
 
@@ -234,14 +235,22 @@ _MIGRATIONS = [
     "ALTER TABLE tasks ADD COLUMN content_subtype TEXT",
     "ALTER TABLE tasks ADD COLUMN flow TEXT",
     "CREATE INDEX IF NOT EXISTS idx_tasks_platform ON tasks(platform)",
+    "CREATE INDEX IF NOT EXISTS idx_tasks_updated_at ON tasks(updated_at)",
 ]
 
 
 def _database_root() -> Path:
+    global _resolved_root_cache
     if _db_root is not None:
         return _db_root
     from app.core.settings import get_runtime_settings
-    return Path(get_runtime_settings().data_root).expanduser().resolve()
+    raw = str(get_runtime_settings().data_root)
+    cached = _resolved_root_cache
+    if cached is not None and cached[0] == raw:
+        return cached[1]
+    resolved = Path(raw).expanduser().resolve()
+    _resolved_root_cache = (raw, resolved)
+    return resolved
 
 
 def _get_db_path() -> Path:
@@ -262,9 +271,14 @@ def _get_conn() -> sqlite3.Connection:
         db_path.parent.mkdir(parents=True, exist_ok=True)
         _connection = sqlite3.connect(str(db_path), check_same_thread=False)
         _connection.row_factory = sqlite3.Row
-        # WAL mode for concurrent reads
+        # WAL mode for concurrent reads and generous RAM cache for HDD-hosted DBs
         _connection.execute("PRAGMA journal_mode=WAL")
+        _connection.execute("PRAGMA synchronous=NORMAL")
         _connection.execute("PRAGMA foreign_keys=ON")
+        _connection.execute("PRAGMA cache_size=-65536")
+        _connection.execute("PRAGMA temp_store=MEMORY")
+        _connection.execute("PRAGMA mmap_size=268435456")
+        _connection.execute("PRAGMA busy_timeout=5000")
         _connection.executescript(SCHEMA)
         _apply_migrations(_connection)
         from app.core.archive_index import register_title_collation
@@ -461,6 +475,20 @@ class TaskStore:
         cur = conn.execute(
             f"SELECT * FROM tasks WHERE status IN ({placeholders}) ORDER BY created_at ASC",
             statuses,
+        )
+        return [_row_to_task(r) for r in cur.fetchall()]
+
+    def find_remote_origin_tasks(self, server_url: str) -> list[Task]:
+        """Return unsettled tasks originating from a remote server without deserializing local tasks."""
+        conn = _get_conn()
+        cur = conn.execute(
+            "SELECT * FROM tasks "
+            "WHERE instr(options, '_remote_origin') > 0 "
+            "AND json_valid(options) "
+            "AND json_extract(options, '$._remote_origin.server_url') = ? "
+            "AND COALESCE(json_extract(options, '$._remote_origin.settled'), 0) = 0 "
+            "ORDER BY created_at DESC",
+            (server_url,),
         )
         return [_row_to_task(r) for r in cur.fetchall()]
 
@@ -714,6 +742,10 @@ def close_db() -> None:
     """Close the database connection (call during app shutdown)."""
     global _connection
     if _connection:
+        try:
+            _connection.execute("PRAGMA mmap_size=0")
+        except sqlite3.Error:
+            pass
         _connection.close()
         _connection = None
         log_event(logger, logging.INFO, "database.closed")
@@ -721,9 +753,10 @@ def close_db() -> None:
 
 def reset_db_path(data_root: Path | None = None) -> None:
     """Close the current connection and make the next access resolve a fresh DB path."""
-    global _db_path, _db_root
+    global _db_path, _db_root, _resolved_root_cache
     from app.core.paths import reset_workspace_paths
     close_db()
     _db_root = Path(data_root).resolve() if data_root else None
+    _resolved_root_cache = None
     _db_path = None
     reset_workspace_paths()
