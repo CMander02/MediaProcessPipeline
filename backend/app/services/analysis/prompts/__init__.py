@@ -9,6 +9,7 @@ from app.services.analysis.prompts.mindmap import (
     get_mindmap_reduce_prompt,
 )
 from app.services.analysis.prompts.polish import (
+    POLISH_RESPONSE_SCHEMA,
     POLISH_SYSTEM_PROMPT,
     get_polish_prompt,
     get_simple_polish_prompt,
@@ -20,6 +21,7 @@ __all__ = [
     "ANALYZE_SYSTEM_PROMPT",
     "get_polish_prompt",
     "get_simple_polish_prompt",
+    "POLISH_RESPONSE_SCHEMA",
     "POLISH_SYSTEM_PROMPT",
     "get_summarize_prompt",
     "SUMMARY_SYSTEM_PROMPT",

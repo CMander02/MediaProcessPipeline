@@ -428,6 +428,11 @@ def _parse_polish_response(response: str, fallback_segments: list[dict]) -> list
                     break
             arr = json.loads(candidate)
             if isinstance(arr, list):
+                orig_ts_by_idx = {
+                    int(seg["index"]): str(seg.get("timestamp") or "").strip()
+                    for seg in (fallback_segments or [])
+                    if isinstance(seg, dict) and seg.get("index") is not None
+                }
                 segs: list[dict] = []
                 for item in arr:
                     if not isinstance(item, dict):
@@ -435,12 +440,14 @@ def _parse_polish_response(response: str, fallback_segments: list[dict]) -> list
                     idx = item.get("index")
                     ts = item.get("timestamp")
                     txt = item.get("text")
-                    if idx is None or not ts or txt is None:
+                    if idx is None or txt is None:
                         continue
+                    idx_int = int(idx)
+                    resolved_ts = str(ts).strip() if ts else orig_ts_by_idx.get(idx_int, "")
                     segs.append(
                         {
-                            "index": int(idx),
-                            "timestamp": str(ts).strip(),
+                            "index": idx_int,
+                            "timestamp": resolved_ts,
                             "text": str(txt).strip(),
                         }
                     )
@@ -450,12 +457,17 @@ def _parse_polish_response(response: str, fallback_segments: list[dict]) -> list
         log_event(logger, logging.DEBUG, "llm.polish.parse_json_failed", error=e)
 
     # Codex may return a complete array with a few malformed timestamp
-    # quotes. Recover each object independently so one cue cannot discard
-    # an otherwise usable chunk; timestamps are restored from the source
-    # during alignment below.
+    # quotes, or a compact {index, text} array without timestamps. Recover
+    # each object independently so one cue cannot discard an otherwise
+    # usable chunk; timestamps are restored from the source during alignment.
+    orig_ts_by_idx = {
+        int(seg["index"]): str(seg.get("timestamp") or "").strip()
+        for seg in (fallback_segments or [])
+        if isinstance(seg, dict) and seg.get("index") is not None
+    }
     relaxed_item_pattern = re.compile(
         r'\{\s*"index"\s*:\s*(?P<index>\d+)\s*,\s*'
-        r'"timestamp"\s*:\s*"(?P<timestamp>.*?)"?\s*,\s*'
+        r'(?:"timestamp"\s*:\s*"(?P<timestamp>.*?)"?\s*,\s*)?'
         r'"text"\s*:\s*(?P<text>"(?:\\.|[^"\\])*")\s*\}',
         flags=re.DOTALL,
     )
@@ -465,10 +477,17 @@ def _parse_polish_response(response: str, fallback_segments: list[dict]) -> list
             relaxed_text = json.loads(match.group("text"))
         except (json.JSONDecodeError, TypeError):
             continue
+        idx_int = int(match.group("index"))
+        raw_ts = match.group("timestamp")
+        resolved_ts = (
+            raw_ts.replace('"', "").strip()
+            if raw_ts is not None
+            else orig_ts_by_idx.get(idx_int, "")
+        )
         relaxed_segs.append(
             {
-                "index": int(match.group("index")),
-                "timestamp": match.group("timestamp").replace('"', "").strip(),
+                "index": idx_int,
+                "timestamp": resolved_ts,
                 "text": str(relaxed_text).strip(),
             }
         )

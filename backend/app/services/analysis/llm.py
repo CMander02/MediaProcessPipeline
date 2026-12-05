@@ -33,6 +33,7 @@ from app.services.analysis.mindmap_outputs import (
 from app.services.analysis.prompts import (
     ANALYZE_SYSTEM_PROMPT,
     MINDMAP_SYSTEM_PROMPT,
+    POLISH_RESPONSE_SCHEMA,
     POLISH_SYSTEM_PROMPT,
     SUMMARY_SYSTEM_PROMPT,
     get_analyze_prompt,
@@ -286,7 +287,28 @@ class LLMService:
         rt = get_runtime_settings()
         return resolve_llm_binding(rt, provider_override=provider_override, stage="polish").provider
 
-    async def _call_local(self, prompt: str, system_prompt: str = "") -> str:
+    def _stage_concurrency(
+        self,
+        provider_override: str,
+        default: int,
+        *,
+        local_cap: int = 4,
+    ) -> int:
+        if self._effective_provider(provider_override) != "local":
+            return default
+        rt = get_runtime_settings()
+        if getattr(rt, "local_llm_engine", "transformers") == "llama_cpp":
+            slots = int(getattr(rt, "local_llm_concurrency", 2) or 2)
+            return max(1, min(default, slots, local_cap))
+        return 1
+
+    async def _call_local(
+        self,
+        prompt: str,
+        system_prompt: str = "",
+        *,
+        stage: str = "polish",
+    ) -> str:
         """Call local HF model (transformers). Loads on first call; serialised via lock."""
         global _local_llm, _local_llm_path, _local_llm_config
         rt = get_runtime_settings()
@@ -332,11 +354,20 @@ class LLMService:
             if system_prompt:
                 messages.append({"role": "system", "content": system_prompt})
             messages.append({"role": "user", "content": prompt})
-            text = tokenizer.apply_chat_template(
-                messages,
-                tokenize=False,
-                add_generation_prompt=True,
-            )
+            enable_thinking = stage != "polish" and bool(getattr(rt, "local_llm_thinking", False))
+            try:
+                text = tokenizer.apply_chat_template(
+                    messages,
+                    tokenize=False,
+                    add_generation_prompt=True,
+                    enable_thinking=enable_thinking,
+                )
+            except TypeError:
+                text = tokenizer.apply_chat_template(
+                    messages,
+                    tokenize=False,
+                    add_generation_prompt=True,
+                )
             inputs = tokenizer(text, return_tensors="pt").to(model.device)
             input_len = inputs["input_ids"].shape[1]
 
@@ -415,10 +446,11 @@ class LLMService:
         if binding.stage == "polish":
             request["temperature"] = 0.1
         request["extra_body"] = {
+            "cache_prompt": True,
             "chat_template_kwargs": {
                 "enable_thinking": binding.stage != "polish"
                 and bool(binding.request_kwargs.get("enable_thinking", False)),
-            }
+            },
         }
         async with client:
             response = await client.chat.completions.create(**request)
@@ -479,7 +511,7 @@ class LLMService:
                         stage=stage,
                         response_schema=response_schema,
                     )
-                return await self._call_local(prompt, system_prompt=system_prompt)
+                return await self._call_local(prompt, system_prompt=system_prompt, stage=stage)
             log_event(logger, logging.WARNING, "llm.local.fallback", reason="model_path_empty")
             provider_override = ""
             provider = resolve_llm_binding(rt, stage=stage).provider
@@ -994,19 +1026,24 @@ class LLMService:
                             "整条短回应、语气词或起句片段保留自然表达。"
                             "字幕将拼成阅读稿，分句停顿加逗号，完整陈述和疑问句加句号或问号，"
                             "恢复跨条目的语法标点；短片段可不加句号。"
-                            "保持原 timestamp 和说话人，直接输出完整 JSON 数组。"
+                            "保持原说话人，无需输出 timestamp，直接输出仅含 index 和 text 的完整 JSON 数组。"
                         )
                     if punctuation_only:
                         suffix += (
                             "\n\n本批正文已经完整，本次只补充跨字幕的逗号、句号和问号。"
-                            "保留每条现有文字、原 index、timestamp 和说话人标签，"
-                            "每条保持非空，直接输出完整 JSON 数组。"
+                            "保留每条现有文字、原 index 和说话人标签，"
+                            "每条保持非空，无需输出 timestamp，直接输出完整 JSON 数组。"
                         )
                     from app.services.analysis.long_text import prompt_budget, record_windows, restore_boundary_space
 
                     async def call(prompt):
-                        return await self._call(prompt, provider_override=provider_override,
-                                                stage="polish", system_prompt=POLISH_SYSTEM_PROMPT)
+                        return await self._call(
+                            prompt,
+                            provider_override=provider_override,
+                            stage="polish",
+                            system_prompt=POLISH_SYSTEM_PROMPT,
+                            response_schema=POLISH_RESPONSE_SCHEMA,
+                        )
 
                     valid_parts = {}
                     source_parts = {}
@@ -1644,7 +1681,7 @@ class LLMService:
         log_event(
             logger, logging.INFO, "llm.mindmap.map_reduce_started", chapters=len(chapter_texts)
         )
-        map_concurrency = 1 if self._effective_provider(provider_override) == "local" else 8
+        map_concurrency = self._stage_concurrency(provider_override, 8)
         semaphore = asyncio.Semaphore(map_concurrency)
 
         from app.services.analysis.mindmap_outputs import _chapter_key
@@ -1729,7 +1766,7 @@ class LLMService:
         log_event(
             logger, logging.INFO, "llm.mindmap.auto_map_reduce_started", chunks=len(chapter_texts)
         )
-        map_concurrency = 1 if self._effective_provider(provider_override) == "local" else 8
+        map_concurrency = self._stage_concurrency(provider_override, 8)
         semaphore = asyncio.Semaphore(map_concurrency)
 
         async def map_one(title: str, content: str) -> tuple[str, str]:
@@ -1787,7 +1824,7 @@ class LLMService:
         )
 
         # Reduce each group (can be parallel for small groups)
-        reduce_concurrency = 1 if self._effective_provider(provider_override) == "local" else 4
+        reduce_concurrency = self._stage_concurrency(provider_override, 4)
         semaphore = asyncio.Semaphore(reduce_concurrency)
 
         async def reduce_one(label: str, batch_names: list[str]) -> str:

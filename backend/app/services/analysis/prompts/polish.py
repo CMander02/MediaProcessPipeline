@@ -9,11 +9,63 @@ recognition errors. These cues will be concatenated into readable transcript par
 restore grammatical punctuation across cue boundaries, including commas at clause pauses
 and periods or question marks at complete statements or questions. A short unfinished
 fragment may remain without final punctuation. Subtitle
-index, timestamp, speaker identity, and canonical entity spelling are read-only fields.
+index, speaker identity, and canonical entity spelling are read-only fields; timestamps
+are preserved automatically by the system and must not be repeated in the output.
 Never add a speaker label when the input cue has none. Every nonempty input cue must
 retain a nonempty body. Preserve a natural expression for a cue consisting only of a
 short reply, filler, or sentence fragment; never return an empty string or a speaker
-label alone. Return only the requested JSON array."""
+label alone. Return only the requested JSON array of {"index": int, "text": str} objects."""
+
+POLISH_RESPONSE_SCHEMA: dict[str, Any] = {
+    "type": "array",
+    "items": {
+        "type": "object",
+        "required": ["index", "text"],
+        "additionalProperties": False,
+        "properties": {
+            "index": {"type": "integer"},
+            "text": {"type": "string"},
+        },
+    },
+}
+
+_POLISH_STATIC_PREFIX = """你是专业的字幕校对编辑。请根据上下文信息润色下面的字幕片段。
+
+## 润色要求
+1. 修正语音识别错误和错别字
+2. 字幕还将拼成阅读稿，必须结合连续条目的完整语义恢复跨条目的逗号、句号和问号：
+   分句停顿标逗号，完整陈述和疑问句按语义结束；短片段可不加句号。
+   请主动完成断句和标点恢复，让相邻正文拼接后可以自然阅读
+3. 主动整理语气词和卡顿：删去没有语义作用的“呃、那个、就是说”等填充词；
+   合并口吃、起句卡顿和无意义的连续重复；说话人立即自我纠正时保留纠正后的完整意思
+   例如“我我觉得，呃，明天，不，后天交付”整理为“我觉得后天交付”。结合语义识别被放弃的起句和立即纠正，保留最终确定的信息
+4. 保持原意和说话者风格
+5. 说话人标签遵循本片段约束：若输入包含说话人标签则原样保留，若无则禁止新增任何 [SPEAKER]、人物名或角色前缀
+6. **不要**合并或拆分字幕条目；输入有 N 条，输出就必须有 N 条，且 index 与输入一一对应
+7. 时间戳由系统按 index 自动保留，**不要**在 JSON 中输出 timestamp 字段
+8. 实体表中的 canonical 拼写必须保持一致
+9. 保留有意义的短回答（如“嗯、对、是、不是”）、强调性重复、否定、数量和条件。
+   “然后、就是、那个”等承担逻辑关系或指代时保留，结合上下文判断
+10. 输出自然、简洁的短语或句子字幕，保持原信息完整。每条非空输入必须保留非空正文，
+    禁止输出空字符串或仅说话人标签；整条仅包含短回应、语气词或起句片段时，保留其自然表达，
+    不补造内容，也不要删成空白
+
+## 连续短字幕的标点示例（仅演示，条目边界保持不变）
+输入：
+1 | 00:00:00,000 --> 00:00:02,000 | 如果模型记住所有细节
+2 | 00:00:02,000 --> 00:00:04,000 | 它就不会忘记错误
+3 | 00:00:04,000 --> 00:00:06,000 | 那遗忘是不是反而更好
+对应输出：
+[
+  {"index": 1, "text": "如果模型记住所有细节，"},
+  {"index": 2, "text": "它就不会忘记错误。"},
+  {"index": 3, "text": "那遗忘是不是反而更好？"}
+]
+
+## 输出格式（严格遵守）
+直接输出 JSON 数组，**不要**任何前后解释/markdown 代码块/废话引导句。
+每个元素仅包含两个字段：
+{"index": <输入整数>, "text": "<润色后的正文；speaker 前缀遵循输入>"}"""
 
 
 def get_polish_prompt(
@@ -30,16 +82,9 @@ def get_polish_prompt(
     """
     Generate the polish prompt with context from analysis phase.
 
-    Args:
-        text: SRT content to polish
-        language: Detected language
-        content_type: Content type (e.g., 技术讲座, 访谈)
-        main_topics: List of main topics
-        keywords: List of keywords
-        proper_nouns: List of proper nouns to keep consistent
-
-    Returns:
-        Formatted prompt string
+    Static rules and shared video-level metadata are placed before chunk-local
+    fields so local llama.cpp KV prefix caching can reuse the shared prefix
+    across parallel chunks.
     """
     topics_str = ", ".join(main_topics) if main_topics else "未知"
     keywords_str = ", ".join(keywords) if keywords else "未知"
@@ -57,7 +102,7 @@ def get_polish_prompt(
         if speaker_ids
         else "输入没有说话人标签。所有输出都禁止新增任何 [SPEAKER]、人物名或角色前缀。"
     )
-    return f"""你是专业的字幕校对编辑。请根据上下文信息润色下面的字幕片段。
+    return f"""{_POLISH_STATIC_PREFIX}
 
 ## 内容分析
 - 语言: {language}
@@ -65,48 +110,14 @@ def get_polish_prompt(
 - 主要话题: {topics_str}
 - 关键词: {keywords_str}
 - 专有名词（请保持一致拼写）: {nouns_str}
-- 当前时间轴范围: {timeline_context or '未提供'}
-- 输入 speaker 集合: {speakers_str}
 
 ## 规范实体表
 {entities_str}
 
-## 润色要求
-1. 修正语音识别错误和错别字
-2. 字幕还将拼成阅读稿，必须结合连续条目的完整语义恢复跨条目的逗号、句号和问号：
-   分句停顿标逗号，完整陈述和疑问句按语义结束；短片段可不加句号。
-   请主动完成断句和标点恢复，让相邻正文拼接后可以自然阅读
-3. 主动整理语气词和卡顿：删去没有语义作用的“呃、那个、就是说”等填充词；
-   合并口吃、起句卡顿和无意义的连续重复；说话人立即自我纠正时保留纠正后的完整意思
-   例如“我我觉得，呃，明天，不，后天交付”整理为“我觉得后天交付”。结合语义识别被放弃的起句和立即纠正，保留最终确定的信息
-4. 保持原意和说话者风格
-5. {speaker_rule}
-6. **不要**合并或拆分字幕条目；输入有 N 条，输出就必须有 N 条
-7. **不要**改写 timestamp，必须原样保留
-8. 实体表中的 canonical 拼写必须保持一致
-9. 保留有意义的短回答（如“嗯、对、是、不是”）、强调性重复、否定、数量和条件。
-   “然后、就是、那个”等承担逻辑关系或指代时保留，结合上下文判断
-10. 输出自然、简洁的短语或句子字幕，保持原信息完整。每条非空输入必须保留非空正文，
-    禁止输出空字符串或仅说话人标签；整条仅包含短回应、语气词或起句片段时，保留其自然表达，
-    不补造内容，也不要删成空白
-
-## 连续短字幕的标点示例（仅演示，条目边界保持不变）
-输入：
-1 | 00:00:00,000 --> 00:00:02,000 | 如果模型记住所有细节
-2 | 00:00:02,000 --> 00:00:04,000 | 它就不会忘记错误
-3 | 00:00:04,000 --> 00:00:06,000 | 那遗忘是不是反而更好
-对应输出：
-[
-  {{"index": 1, "timestamp": "00:00:00,000 --> 00:00:02,000", "text": "如果模型记住所有细节，"}},
-  {{"index": 2, "timestamp": "00:00:02,000 --> 00:00:04,000", "text": "它就不会忘记错误。"}},
-  {{"index": 3, "timestamp": "00:00:04,000 --> 00:00:06,000", "text": "那遗忘是不是反而更好？"}}
-]
-
-## 输出格式（严格遵守）
-直接输出 JSON 数组，**不要**任何前后解释/markdown 代码块/废话引导句。
-每个元素是一个对象：
-{{"index": <输入整数>, "timestamp": "<输入原时间戳>",
-  "text": "<润色后的正文；speaker 前缀遵循输入>"}}
+## 本片段约束
+- 当前时间轴范围: {timeline_context or '未提供'}
+- 输入 speaker 集合: {speakers_str}
+- 说话人规则: {speaker_rule}
 
 ## 待润色的字幕片段
 {text}

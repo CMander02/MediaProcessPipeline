@@ -90,15 +90,30 @@ class LocalLlamaCppRuntime:
         if mmproj_value:
             args.extend(["--mmproj", mmproj_value])
         parallel = max(1, int(config.get("parallel") or 1))
-        # llama.cpp divides total context across slots; ctx is per request.
+        per_req_ctx = max(2048, int(config.get("ctx") or 8192))
+        kv_unified = bool(config.get("kv_unified"))
+        if kv_unified:
+            # Unified KV pool shares memory across slots instead of statically
+            # reserving per_req_ctx * parallel tokens (e.g. 16384 * 8 = 131072).
+            total_ctx = max(16384, per_req_ctx * min(parallel, 2))
+        else:
+            # Legacy fixed-slot behavior: llama.cpp divides total context across slots.
+            total_ctx = per_req_ctx * parallel
         args.extend([
-            "-c", str(max(2048, int(config.get("ctx") or 8192)) * parallel),
+            "-c", str(total_ctx),
             "-np", str(parallel),
             *self._device_args(config),
             "--cache-type-k", str(config.get("cache_type") or "q8_0"),
             "--cache-type-v", str(config.get("cache_type") or "q8_0"),
             "-a", str(config.get("alias") or "Local-LLM"),
         ])
+        if kv_unified:
+            args.append("--kv-unified")
+        raw_n_batch = config.get("n_batch")
+        if raw_n_batch is not None and int(raw_n_batch) > 0:
+            ubatch = max(256, int(raw_n_batch))
+            batch = max(2048, ubatch)
+            args.extend(["-b", str(batch), "-ub", str(ubatch)])
         if config.get("cache_ram") is not None:
             args.extend(["--cache-ram", str(config["cache_ram"])])
         log_dir = get_workspace_paths().logs
@@ -155,7 +170,8 @@ class LocalLlamaCppRuntime:
     def _signature_for(config: dict[str, Any]) -> tuple[Any, ...]:
         return tuple(config.get(key) for key in (
             "binary_path", "model_path", "mmproj_path", "device", "ctx",
-            "n_gpu_layers", "parallel", "alias", "cache_type", "cache_ram",
+            "n_batch", "kv_unified", "n_gpu_layers", "parallel", "alias",
+            "cache_type", "cache_ram",
         ))
 
     @staticmethod
@@ -209,7 +225,7 @@ class LocalLlamaCppRuntime:
                     last_error = f"HTTP {response.status_code}: {body}"
                 except httpx.HTTPError as exc:
                     last_error = f"{type(exc).__name__}: {exc}"
-                time.sleep(0.5)
+                time.sleep(0.15)
         raise LocalLlamaCppStartupError(
             f"Local llama.cpp server did not become ready within {timeout_sec:g}s: {last_error}",
         )
