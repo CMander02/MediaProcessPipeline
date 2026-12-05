@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+import subprocess
 import tempfile
 import time
 from pathlib import Path
@@ -225,6 +226,8 @@ class SherpaOnnxASRService:
         )
         recognizer, runtime_info = get_sherpa_runtime().get(spec, runtime_options)
 
+        samples = self._load_mono_16k(audio_file)
+        audio_duration = len(samples) / 16000.0 if samples is not None and len(samples) else 0.0
         chunker = ASRChunker(silero_onnx_model_path=vad_path)
         if strategy in {"vad", "auto", "sherpa_vad"}:
             if not vad_path:
@@ -235,9 +238,13 @@ class SherpaOnnxASRService:
                 audio_file,
                 model_path=vad_path,
                 max_duration=max_chunk_sec,
+                samples=samples,
             )
         elif strategy in {"fixed", "ffmpeg"}:
-            chunks = chunker.fixed_chunks(audio_file, max_chunk_sec)
+            if samples is not None and len(samples):
+                chunks = chunker._split_evenly(AudioChunk(0.0, audio_duration), max_chunk_sec)
+            else:
+                chunks = chunker.fixed_chunks(audio_file, max_chunk_sec)
         else:
             raise ValueError("sherpa_chunk_strategy must be one of: vad, fixed")
 
@@ -249,56 +256,207 @@ class SherpaOnnxASRService:
         events: list[str] = []
         failed_chunks: list[dict[str, Any]] = []
 
-        for index, chunk in enumerate(chunks):
-            if progress_callback:
-                progress_callback(
-                    {
-                        "phase": "transcribing",
-                        "progress": index / max(1, len(chunks)),
-                        "message": f"正在转写 {index + 1}/{len(chunks)} 段",
-                    }
-                )
-            try:
-                chunk_result, source, chunk_segments = self._decode_chunk(
-                    recognizer=recognizer,
-                    chunker=chunker,
-                    audio_file=audio_file,
-                    chunk=chunk,
-                    language=language_hint,
-                    timestamp_mode=timestamp_mode,
-                    aligner_path=aligner_path,
-                    aligner_device=str(config.get("aligner_device") or rt.aligner_device),
-                )
-                segments.extend(chunk_segments)
-                timestamp_sources.append(source)
-                result_language = _normalize_language(
-                    getattr(chunk_result, "lang", "")
-                    or getattr(chunk_result, "language", "")
-                    or ""
-                )
-                if result_language:
-                    detected_language = result_language
-                emotion = _clean_text(getattr(chunk_result, "emotion", ""))
-                event = _clean_text(getattr(chunk_result, "event", ""))
-                if emotion and emotion not in emotions:
-                    emotions.append(emotion)
-                if event and event not in events:
-                    events.append(event)
-            except Exception as exc:
-                logger.exception(
-                    "Sherpa ASR chunk %d/%d failed for %s",
-                    index + 1,
-                    len(chunks),
-                    audio_file,
-                )
-                failed_chunks.append(
-                    {
-                        "index": index,
-                        "start": chunk.start,
-                        "end": chunk.end,
-                        "error": str(exc),
-                    }
-                )
+        aligner_device = str(config.get("aligner_device") or rt.aligner_device)
+        batch_size = max(1, min(16, int(config.get("batch_size") or 8)))
+        if samples is not None and len(samples):
+            decoded_entries: list[tuple[int, AudioChunk, Any, Any, str]] = []
+            for batch_start in range(0, len(chunks), batch_size):
+                batch_chunks = chunks[batch_start : batch_start + batch_size]
+                if progress_callback:
+                    progress_callback(
+                        {
+                            "phase": "transcribing",
+                            "progress": batch_start / max(1, len(chunks)),
+                            "message": f"正在转写 {batch_start + 1}/{len(chunks)} 段",
+                        }
+                    )
+                batch_slices = [
+                    samples[round(ch.start * 16000):round(ch.end * 16000)].copy()
+                    for ch in batch_chunks
+                ]
+                streams = []
+                for mono in batch_slices:
+                    stream = recognizer.create_stream()
+                    if language_hint not in {"", "auto", "unknown"}:
+                        try:
+                            if stream.has_option("language"):
+                                stream.set_option("language", language_hint)
+                        except Exception:
+                            logger.debug("Sherpa stream does not expose a language option", exc_info=True)
+                    stream.accept_waveform(16000, mono)
+                    streams.append(stream)
+                batch_ok = False
+                if hasattr(recognizer, "decode_streams") and len(streams) > 1:
+                    try:
+                        recognizer.decode_streams(streams)
+                        batch_ok = True
+                    except Exception:
+                        logger.warning(
+                            "Sherpa decode_streams batch (%d chunks) failed; falling back to per-stream decode",
+                            len(streams),
+                            exc_info=True,
+                        )
+                for offset_idx, (chunk, mono, stream) in enumerate(zip(batch_chunks, batch_slices, streams)):
+                    chunk_index = batch_start + offset_idx
+                    try:
+                        if not batch_ok:
+                            recognizer.decode_stream(stream)
+                        result = stream.result
+                        text = _clean_text(getattr(result, "text", ""))
+                        decoded_entries.append((chunk_index, chunk, mono, result, text))
+                    except Exception as exc:
+                        logger.exception(
+                            "Sherpa ASR chunk %d/%d failed for %s",
+                            chunk_index + 1,
+                            len(chunks),
+                            audio_file,
+                        )
+                        failed_chunks.append(
+                            {
+                                "index": chunk_index,
+                                "start": chunk.start,
+                                "end": chunk.end,
+                                "error": str(exc),
+                            }
+                        )
+
+            if timestamp_mode == "qwen_forced":
+                if not aligner_path:
+                    raise FileNotFoundError(
+                        "qwen3_aligner_model_path is empty while qwen_forced "
+                        "timestamps are selected"
+                    )
+                aligner = get_qwen_forced_aligner()
+                alignable = [
+                    (chunk_index, chunk, mono, result, text)
+                    for chunk_index, chunk, mono, result, text in decoded_entries
+                    if text.strip()
+                ]
+                if alignable and hasattr(aligner, "align_batch"):
+                    batch_audios = [(mono, 16000) for _, _, mono, _, _ in alignable]
+                    batch_texts = [text for _, _, _, _, text in alignable]
+                    batch_langs = [
+                        _normalize_language(
+                            getattr(result, "lang", "")
+                            or getattr(result, "language", "")
+                            or language_hint
+                        )
+                        for _, _, _, result, _ in alignable
+                    ]
+                    aligned_batches = aligner.align_batch(
+                        batch_audios,
+                        batch_texts,
+                        batch_langs,
+                        model_path=aligner_path,
+                        device=aligner_device,
+                        batch_size=16,
+                    )
+                    for (chunk_index, chunk, _mono, result, _text), units in zip(alignable, aligned_batches):
+                        segments.extend(_merge_timed_units(units, offset=chunk.start, end_bound=chunk.end))
+                        timestamp_sources.append("qwen_forced")
+                        result_language = _normalize_language(
+                            getattr(result, "lang", "") or getattr(result, "language", "") or ""
+                        )
+                        if result_language:
+                            detected_language = result_language
+                        emotion = _clean_text(getattr(result, "emotion", ""))
+                        event = _clean_text(getattr(result, "event", ""))
+                        if emotion and emotion not in emotions:
+                            emotions.append(emotion)
+                        if event and event not in events:
+                            events.append(event)
+                else:
+                    for chunk_index, chunk, mono, result, text in alignable:
+                        result_language = _normalize_language(
+                            getattr(result, "lang", "")
+                            or getattr(result, "language", "")
+                            or language_hint
+                        )
+                        units = aligner.align(
+                            (mono, 16000),
+                            text,
+                            result_language,
+                            model_path=aligner_path,
+                            device=aligner_device,
+                        )
+                        segments.extend(_merge_timed_units(units, offset=chunk.start, end_bound=chunk.end))
+                        timestamp_sources.append("qwen_forced")
+                        if result_language:
+                            detected_language = result_language
+            else:
+                for _chunk_index, chunk, _mono, result, text in decoded_entries:
+                    source, chunk_segments = self._extract_chunk_segments(
+                        result=result,
+                        chunk=chunk,
+                        text=text,
+                        timestamp_mode=timestamp_mode,
+                    )
+                    segments.extend(chunk_segments)
+                    timestamp_sources.append(source)
+                    result_language = _normalize_language(
+                        getattr(result, "lang", "")
+                        or getattr(result, "language", "")
+                        or ""
+                    )
+                    if result_language:
+                        detected_language = result_language
+                    emotion = _clean_text(getattr(result, "emotion", ""))
+                    event = _clean_text(getattr(result, "event", ""))
+                    if emotion and emotion not in emotions:
+                        emotions.append(emotion)
+                    if event and event not in events:
+                        events.append(event)
+        else:
+            for index, chunk in enumerate(chunks):
+                if progress_callback:
+                    progress_callback(
+                        {
+                            "phase": "transcribing",
+                            "progress": index / max(1, len(chunks)),
+                            "message": f"正在转写 {index + 1}/{len(chunks)} 段",
+                        }
+                    )
+                try:
+                    chunk_result, source, chunk_segments = self._decode_chunk(
+                        recognizer=recognizer,
+                        chunker=chunker,
+                        audio_file=audio_file,
+                        chunk=chunk,
+                        language=language_hint,
+                        timestamp_mode=timestamp_mode,
+                        aligner_path=aligner_path,
+                        aligner_device=aligner_device,
+                    )
+                    segments.extend(chunk_segments)
+                    timestamp_sources.append(source)
+                    result_language = _normalize_language(
+                        getattr(chunk_result, "lang", "")
+                        or getattr(chunk_result, "language", "")
+                        or ""
+                    )
+                    if result_language:
+                        detected_language = result_language
+                    emotion = _clean_text(getattr(chunk_result, "emotion", ""))
+                    event = _clean_text(getattr(chunk_result, "event", ""))
+                    if emotion and emotion not in emotions:
+                        emotions.append(emotion)
+                    if event and event not in events:
+                        events.append(event)
+                except Exception as exc:
+                    logger.exception(
+                        "Sherpa ASR chunk %d/%d failed for %s",
+                        index + 1,
+                        len(chunks),
+                        audio_file,
+                    )
+                    failed_chunks.append(
+                        {
+                            "index": index,
+                            "start": chunk.start,
+                            "end": chunk.end,
+                            "error": str(exc),
+                        }
+                    )
 
         if not segments and failed_chunks:
             raise RuntimeError(
@@ -314,7 +472,8 @@ class SherpaOnnxASRService:
             )
 
         elapsed = time.monotonic() - started
-        audio_duration = chunker.probe_duration(audio_file)
+        if audio_duration <= 0:
+            audio_duration = chunker.probe_duration(audio_file)
         timestamp_source = (
             timestamp_sources[0]
             if timestamp_sources and len(set(timestamp_sources)) == 1
@@ -350,6 +509,66 @@ class SherpaOnnxASRService:
                 "event": events,
             },
         }
+
+    @staticmethod
+    def _load_mono_16k(audio_file: Path) -> Any | None:
+        import numpy as np
+
+        if audio_file.suffix.lower() == ".wav":
+            try:
+                import soundfile as sf
+
+                info = sf.info(str(audio_file))
+                if info.samplerate == 16000 and info.channels == 1 and info.frames > 0:
+                    data, _sr = sf.read(str(audio_file), dtype="float32", always_2d=False)
+                    return np.asarray(data, dtype=np.float32).reshape(-1)
+            except Exception:
+                pass
+        try:
+            decoded = subprocess.run(
+                [
+                    "ffmpeg", "-v", "error",
+                    "-protocol_whitelist", "file,pipe,crypto,data",
+                    "-i", str(audio_file),
+                    "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "pipe:1",
+                ],
+                capture_output=True,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            if decoded.returncode == 0 and decoded.stdout:
+                return np.frombuffer(decoded.stdout, dtype=np.float32)
+        except Exception:
+            logger.debug("Single-pass ffmpeg decode failed; falling back to per-chunk export", exc_info=True)
+        return None
+
+    def _extract_chunk_segments(
+        self,
+        *,
+        result: Any,
+        chunk: AudioChunk,
+        text: str,
+        timestamp_mode: str,
+    ) -> tuple[str, list[dict[str, Any]]]:
+        native = self._native_segments(result, chunk.start)
+        if native and timestamp_mode in {"auto", "native"}:
+            return "native_segment", native
+
+        token_segments = self._token_segments(result, chunk.start)
+        if token_segments and timestamp_mode in {"auto", "native"}:
+            return "native_token", token_segments
+
+        if text:
+            return (
+                "vad",
+                [
+                    {
+                        "start": round(chunk.start, 3),
+                        "end": round(chunk.end, 3),
+                        "text": text,
+                    }
+                ],
+            )
+        return "vad", []
 
     def _decode_chunk(
         self,

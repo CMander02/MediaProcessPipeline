@@ -99,9 +99,18 @@ def supports_model_residency(
     capabilities: ComputeCapabilities | None = None,
     *,
     min_vram_bytes: int = _DEFAULT_RESIDENCY_MIN_VRAM_BYTES,
+    probe: bool = True,
 ) -> bool:
     """Return True when GPU VRAM is large enough to keep ASR, aligner, diarization, and local LLM resident."""
-    caps = capabilities if capabilities is not None else detect_compute_capabilities()
+    if capabilities is not None:
+        caps = capabilities
+    elif not probe and detect_compute_capabilities is _REAL_DETECT_COMPUTE_CAPABILITIES:
+        with _CAPABILITIES_CACHE_LOCK:
+            caps = _CAPABILITIES_CACHE_VALUE
+        if caps is None:
+            return False
+    else:
+        caps = detect_compute_capabilities()
     return bool(caps.cuda_available and caps.cuda_vram_bytes >= min_vram_bytes)
 
 
@@ -196,3 +205,6 @@ def detect_compute_capabilities() -> ComputeCapabilities:
         _CAPABILITIES_CACHE_KEY = signature
         _CAPABILITIES_CACHE_VALUE = result_caps
     return result_caps
+
+
+_REAL_DETECT_COMPUTE_CAPABILITIES = detect_compute_capabilities

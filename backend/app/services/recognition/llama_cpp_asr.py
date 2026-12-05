@@ -15,7 +15,11 @@ from unicodedata import category
 
 import httpx
 
-from app.core.compute_device import detect_compute_capabilities, resolve_compute_device
+from app.core.compute_device import (
+    detect_compute_capabilities,
+    resolve_compute_device,
+    supports_model_residency,
+)
 from app.services.analysis.local_llm_runtime import LocalLlamaCppRuntime
 from app.services.recognition.chunking import ASRChunker, AudioChunk
 from app.services.recognition.sherpa_onnx_asr import (
@@ -127,22 +131,26 @@ class LlamaCppASRService:
             raise ValueError(f"Unsupported ASR chunk strategy: {strategy}")
         prepared = time.monotonic()
         parallel = max(1, min(16, int(config.get("parallel") or 8)))
+        caps = detect_compute_capabilities()
         device = resolve_compute_device(
-            str(config.get("device") or "auto"), "llama_cpp", detect_compute_capabilities(),
+            str(config.get("device") or "auto"), "llama_cpp", caps,
         )
+        keep_resident = device == "cuda" and supports_model_residency(caps)
+        asr_keepalive = float(config.get("keepalive_sec") or 600.0) if keep_resident else 0.0
         runtime_config = {
-            **config, "device": device, "ctx": 4096, "parallel": parallel,
-            "alias": "Qwen3-ASR", "keepalive_sec": 0, "cache_type": "f16", "cache_ram": 0,
+            **config, "device": device, "ctx": 2048, "parallel": parallel,
+            "alias": "Qwen3-ASR", "keepalive_sec": asr_keepalive, "cache_type": "f16", "cache_ram": 0,
         }
         results: list[list[tuple[AudioChunk, str, str]] | None] = [None] * len(chunks)
         def wav_bytes(chunk: AudioChunk) -> bytes:
             out = io.BytesIO()
             sf.write(out, samples[round(chunk.start * 16000):round(chunk.end * 16000)], 16000, format="WAV", subtype="PCM_16")
             return out.getvalue()
+        infer_failed = False
         try:
             base_url = self.runtime.ensure(runtime_config)
             infer_started = time.monotonic()
-            logger.info("llama.cpp ASR: model=%s chunks=%d parallel=%d device=%s", config["model_path"], len(chunks), parallel, device)
+            logger.info("llama.cpp ASR: model=%s chunks=%d parallel=%d device=%s resident=%s", config["model_path"], len(chunks), parallel, device, keep_resident)
             with httpx.Client(base_url=base_url, timeout=float(config.get("timeout_sec") or 120), trust_env=False) as client:
                 def infer(index: int, chunk: AudioChunk) -> list[tuple[AudioChunk, str, str]]:
                     payload: dict[str, Any] = {
@@ -190,12 +198,17 @@ class LlamaCppASRService:
                             results[index] = future.result()
                             progress(completed, len(chunks), f"已转写 {completed}/{len(chunks)} 段（{parallel} 路并发）")
                     except Exception:
+                        infer_failed = True
                         for future in futures:
                             future.cancel()
                         raise
             infer_elapsed = time.monotonic() - infer_started
+        except Exception:
+            infer_failed = True
+            raise
         finally:
-            self.runtime.stop()
+            if infer_failed or not keep_resident:
+                self.runtime.stop()
 
         segments = []
         detected = language or "unknown"
@@ -224,6 +237,7 @@ class LlamaCppASRService:
                     )
                     continue
                 alignable.append((i, segment))
+            align_failed = False
             try:
                 if hasattr(aligner, "align_batch") and alignable:
                     batch_audios = [
@@ -270,8 +284,12 @@ class LlamaCppASRService:
                                 units, offset=segment["start"], end_bound=segment["end"]
                             ))
                 segments = aligned
+            except Exception:
+                align_failed = True
+                raise
             finally:
-                aligner.release()
+                if align_failed or not keep_resident:
+                    aligner.release()
             timestamp_source = "qwen_forced"
         elapsed = time.monotonic() - started
         progress(len(chunks), len(chunks), f"转写完成：{len(segments)} 个字幕段")

@@ -107,9 +107,12 @@ def task_is_read_only(task: Task) -> bool:
     return task.options.get("read_only") is True and bool(task.options.get("_remote_pull"))
 
 
-def _flush_gpu_models() -> None:
-    """Release all GPU models to free VRAM. Runs in a thread (torch calls are blocking)."""
+def _flush_gpu_models(*, force: bool = False) -> None:
+    """Release GPU models when VRAM is constrained or shutdown is forced."""
     import gc
+    from app.core.compute_device import supports_model_residency
+
+    keep_resident = not force and supports_model_residency(probe=False)
     try:
         from app.services.preprocessing.uvr import get_uvr_service, release_uvr_service
 
@@ -118,6 +121,9 @@ def _flush_gpu_models() -> None:
             release_uvr_service()
     except Exception as e:
         log_event(logger, logging.WARNING, "gpu.uvr.release_failed", error=e)
+    if keep_resident:
+        log_event(logger, logging.INFO, "gpu.models.kept_resident", reason="vram_budget_sufficient")
+        return
     try:
         from app.services.recognition import release_asr_models
 
@@ -144,14 +150,18 @@ def _flush_gpu_models() -> None:
         log_event(logger, logging.WARNING, "gpu.local_llm.release_failed", error=e)
 
 
-def _release_transcription_models() -> None:
-    """Release ASR and UVR models before the post-processing batch starts."""
+def _release_transcription_models(*, force: bool = False) -> None:
+    """Release ASR and UVR models before post-processing unless VRAM allows residency."""
+    from app.core.compute_device import supports_model_residency
+
     try:
         from app.services.preprocessing.uvr import release_uvr_service
 
         release_uvr_service()
     except Exception as e:
         log_event(logger, logging.WARNING, "gpu.uvr.release_failed", error=e)
+    if not force and supports_model_residency(probe=False):
+        return
     try:
         from app.services.recognition import release_asr_models
 
@@ -160,8 +170,12 @@ def _release_transcription_models() -> None:
         log_event(logger, logging.WARNING, "gpu.asr.release_failed", error=e)
 
 
-def _release_local_llm_runtime() -> None:
-    """Release the managed llama.cpp process before returning to transcription."""
+def _release_local_llm_runtime(*, force: bool = False) -> None:
+    """Release the managed llama.cpp process unless VRAM allows residency."""
+    from app.core.compute_device import supports_model_residency
+
+    if not force and supports_model_residency(probe=False):
+        return
     try:
         from app.services.analysis.local_llm_runtime import release_local_llm_runtime
 
