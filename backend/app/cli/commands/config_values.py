@@ -147,6 +147,8 @@ _CONFIG_GROUPS: dict[str, list[str]] = {
         "uvr_htdemucs_path",
         "uvr_chunk_duration_sec",
         "uvr_mdx_segment_size",
+        "uvr_mdx_batch_size",
+        "uvr_auto_gate_bgm",
     ],
     "paths": [
         "data_root",

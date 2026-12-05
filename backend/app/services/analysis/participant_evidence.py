@@ -117,11 +117,39 @@ async def extract_identity_evidence(srt: str, checkpoint_path: Path) -> dict:
     report["failed_windows"] = []
     cues = _parse_srt(srt)
     state = {}
+    evidence_schema = {
+        "type": "object",
+        "required": ["evidence"],
+        "additionalProperties": False,
+        "properties": {
+            "evidence": {
+                "type": "array",
+                "maxItems": 12,
+                "items": {
+                    "type": "object",
+                    "required": ["index", "quote", "kind"],
+                    "additionalProperties": False,
+                    "properties": {
+                        "index": {"type": "integer"},
+                        "quote": {"type": "string", "maxLength": 240},
+                        "kind": {"type": "string", "maxLength": 64},
+                    },
+                },
+            }
+        },
+    }
+    window_concurrency = (
+        min(4, max(1, int(binding.request_kwargs.get("parallel") or 1)))
+        if binding.transport == "llama_cpp"
+        else 1
+    )
     def prompt(targets, visible):
         return json.dumps({"targets": [x["index"] for x in targets], "cues": visible}, ensure_ascii=False)
     async def call(value):
-        return await get_llm_service()._call(value, stage="polish", provider_override=binding.provider,
-                                             system_prompt=system, max_retries=0)
+        return await get_llm_service()._call(
+            value, stage="polish", provider_override=binding.provider,
+            system_prompt=system, max_retries=0, response_schema=evidence_schema,
+        )
     def validate(response, targets, visible):
         data = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", response.strip()))
         rows = data.get("evidence")
@@ -143,6 +171,7 @@ async def extract_identity_evidence(srt: str, checkpoint_path: Path) -> dict:
         cues, prompt, call, budget=prompt_budget(binding.provider, "polish", system),
         chunk_size=80, keep_errors=True, validate=validate,
         skip_indexes=completed, window_state=state, max_calls=max(32, len(cues) * 2),
+        concurrency=window_concurrency,
     ):
         if isinstance(result, Exception):
             failed_ids.update(row["index"] for row in targets)

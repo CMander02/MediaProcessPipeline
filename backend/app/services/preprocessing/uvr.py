@@ -119,6 +119,7 @@ class UVRService:
         self._current_chunk_duration: float | None = None
         self._current_device: str | None = None
         self._current_mdx_segment_size: int | None = None
+        self._current_mdx_batch_size: int | None = None
         self._execution_provider: str | None = None
 
     def release(self) -> None:
@@ -129,6 +130,7 @@ class UVRService:
         self._current_chunk_duration = None
         self._current_device = None
         self._current_mdx_segment_size = None
+        self._current_mdx_batch_size = None
         self._execution_provider = None
 
     def _configure_separator_device(
@@ -202,9 +204,16 @@ class UVRService:
         chunk_duration = float(rt.uvr_chunk_duration_sec or 0)
         chunk_duration_arg = chunk_duration if chunk_duration > 0 else None
         mdx_segment_size = rt.uvr_mdx_segment_size
+        configured_batch_size = max(1, int(getattr(rt, "uvr_mdx_batch_size", 4) or 4))
+        resolved_device = (
+            "cpu"
+            if device == "cpu"
+            else resolve_compute_device(device, "uvr", detect_compute_capabilities())
+        )
+        effective_batch_size = 1 if resolved_device == "cpu" else configured_batch_size
         mdx_params = {
             "hop_length": 1024, "segment_size": mdx_segment_size,
-            "overlap": 0.25, "batch_size": 1, "enable_denoise": False,
+            "overlap": 0.25, "batch_size": effective_batch_size, "enable_denoise": False,
         }
 
         # Check if we need to reinitialize (settings changed)
@@ -215,6 +224,7 @@ class UVRService:
             and self._current_chunk_duration == chunk_duration_arg
             and self._current_device == device
             and self._current_mdx_segment_size == mdx_segment_size
+            and self._current_mdx_batch_size == effective_batch_size
         ):
             return
 
@@ -328,6 +338,7 @@ class UVRService:
             self._current_chunk_duration = chunk_duration_arg
             self._current_device = device
             self._current_mdx_segment_size = mdx_segment_size
+            self._current_mdx_batch_size = effective_batch_size
 
         except ImportError as exc:
             if exc.name and exc.name.startswith("audio_separator"):
@@ -549,3 +560,203 @@ def _separate_vocals_in_subprocess(
         return result
     finally:
         result_path.unlink(missing_ok=True)
+
+
+def _load_bgm_probe_clips(
+    audio_path: Path,
+    *,
+    sample_rate: int = 16000,
+    clip_sec: float = 8.0,
+) -> tuple[float, list[Any]]:
+    """Load up to 4 evenly spaced short clips (shape [samples, channels]) for BGM screening."""
+    import subprocess
+
+    import numpy as np
+
+    # Fast path: direct seek via soundfile for WAV/FLAC/OGG without spawning ffmpeg.
+    try:
+        import soundfile as sf
+
+        with sf.SoundFile(str(audio_path)) as handle:
+            sr = int(handle.samplerate or 0)
+            total_frames = int(handle.frames or 0)
+            if sr > 0 and total_frames > 0:
+                duration = total_frames / float(sr)
+                if duration < 10.0:
+                    return duration, []
+                offsets = [
+                    max(0.0, min(duration - clip_sec, duration * frac))
+                    for frac in (0.10, 0.35, 0.65, 0.85)
+                ]
+                seen: list[float] = []
+                for off in offsets:
+                    if not seen or abs(off - seen[-1]) >= clip_sec * 0.5:
+                        seen.append(off)
+                frames_to_read = int(clip_sec * sr)
+                clips: list[np.ndarray] = []
+                for off in seen:
+                    handle.seek(int(off * sr))
+                    data = handle.read(frames_to_read, dtype="float32", always_2d=True)
+                    if data.shape[0] < sr:
+                        continue
+                    if sr != sample_rate:
+                        step = max(1, int(round(sr / float(sample_rate))))
+                        data = data[::step]
+                    clips.append(data)
+                return duration, clips
+    except Exception:
+        pass
+
+    # Fallback: ffprobe duration + fast ffmpeg seek into raw float32 PCM.
+    try:
+        probe = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(audio_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        duration = float((probe.stdout or "").strip() or 0.0)
+    except Exception:
+        return 0.0, []
+
+    if duration < 10.0:
+        return duration, []
+
+    offsets = [
+        max(0.0, min(duration - clip_sec, duration * frac))
+        for frac in (0.10, 0.35, 0.65, 0.85)
+    ]
+    seen = []
+    for off in offsets:
+        if not seen or abs(off - seen[-1]) >= clip_sec * 0.5:
+            seen.append(off)
+
+    clips = []
+    for off in seen:
+        try:
+            proc = subprocess.run(
+                [
+                    "ffmpeg",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-ss",
+                    f"{off:.2f}",
+                    "-t",
+                    f"{clip_sec:.2f}",
+                    "-i",
+                    str(audio_path),
+                    "-ar",
+                    str(sample_rate),
+                    "-ac",
+                    "2",
+                    "-f",
+                    "f32le",
+                    "pipe:1",
+                ],
+                capture_output=True,
+                timeout=15,
+                check=False,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            if proc.returncode != 0 or len(proc.stdout) < sample_rate * 4:
+                continue
+            raw = np.frombuffer(proc.stdout, dtype=np.float32)
+            usable = (raw.size // 2) * 2
+            if usable >= sample_rate * 2:
+                clips.append(raw[:usable].reshape(-1, 2))
+        except Exception:
+            continue
+    return duration, clips
+
+
+def detect_background_music(audio_path: str | Path) -> tuple[bool, dict[str, Any]]:
+    """Fast acoustic screen to detect whether background music warrants UVR separation.
+
+    Returns ``(has_bgm, metrics)``. Conservative by design: unreadable, short
+    (<10s), or near-silent inputs return ``True`` so UVR runs as normal.
+    """
+    import numpy as np
+
+    path = Path(audio_path)
+    sample_rate = 16000
+    duration, clips = _load_bgm_probe_clips(path, sample_rate=sample_rate)
+    if duration < 10.0:
+        return True, {"reason": "short_or_unreadable", "duration_sec": round(duration, 2)}
+    if not clips:
+        return True, {"reason": "probe_failed", "duration_sec": round(duration, 2)}
+
+    frame_len = int(0.05 * sample_rate)  # 50 ms
+    hop_len = int(0.025 * sample_rate)  # 25 ms
+    window = np.hanning(frame_len).astype(np.float32)
+    freqs = np.fft.rfftfreq(frame_len, d=1.0 / sample_rate)
+    sub_bass_mask = (freqs >= 25.0) & (freqs < 100.0)
+    vocal_and_low_mask = (freqs >= 25.0) & (freqs <= 4000.0)
+
+    pause_ratios: list[float] = []
+    side_ratios: list[float] = []
+    sub_bass_ratios: list[float] = []
+    speech_rms_values: list[float] = []
+
+    for clip in clips:
+        mono = clip.mean(axis=1) if clip.ndim == 2 and clip.shape[1] > 1 else clip.reshape(-1)
+        if mono.size < frame_len * 8:
+            continue
+        num_frames = 1 + (mono.size - frame_len) // hop_len
+        idx = np.arange(frame_len)[None, :] + (np.arange(num_frames) * hop_len)[:, None]
+        frames = mono[idx]
+        frame_rms = np.sqrt(np.mean(frames * frames, axis=1) + 1e-12)
+        p15 = float(np.percentile(frame_rms, 15))
+        p75 = float(np.percentile(frame_rms, 75))
+        speech_rms_values.append(p75)
+        if p75 < 1e-3:
+            continue
+        pause_ratios.append(p15 / max(p75, 1e-6))
+
+        if clip.ndim == 2 and clip.shape[1] >= 2:
+            mid = 0.5 * (clip[:, 0] + clip[:, 1])
+            side = 0.5 * (clip[:, 0] - clip[:, 1])
+            mid_rms = float(np.sqrt(np.mean(mid * mid) + 1e-12))
+            side_rms = float(np.sqrt(np.mean(side * side) + 1e-12))
+            if mid_rms >= 1e-3:
+                side_ratios.append(side_rms / max(mid_rms, 1e-6))
+
+        # Compute sub-bass (<100 Hz) energy ratio over sampled frames.
+        stride = max(1, num_frames // 80)
+        spec = np.abs(np.fft.rfft(frames[::stride] * window[None, :], axis=1)) ** 2
+        total_low = float(np.sum(spec[:, vocal_and_low_mask]))
+        if total_low > 1e-9:
+            sub_bass_ratios.append(float(np.sum(spec[:, sub_bass_mask])) / total_low)
+
+    if not pause_ratios or max(speech_rms_values, default=0.0) < 1e-3:
+        return True, {"reason": "low_signal", "duration_sec": round(duration, 2)}
+
+    median_pause_ratio = float(np.median(pause_ratios))
+    median_side_ratio = float(np.median(side_ratios)) if side_ratios else 0.0
+    median_sub_bass_ratio = float(np.median(sub_bass_ratios)) if sub_bass_ratios else 0.0
+
+    has_bgm = (
+        median_pause_ratio >= 0.10
+        or median_side_ratio >= 0.18
+        or median_sub_bass_ratio >= 0.16
+    )
+    metrics = {
+        "duration_sec": round(duration, 2),
+        "clips_analyzed": len(pause_ratios),
+        "pause_energy_ratio": round(median_pause_ratio, 4),
+        "stereo_side_ratio": round(median_side_ratio, 4),
+        "sub_bass_ratio": round(median_sub_bass_ratio, 4),
+        "reason": "bgm_detected" if has_bgm else "clean_speech",
+    }
+    return has_bgm, metrics

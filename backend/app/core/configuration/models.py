@@ -227,6 +227,10 @@ class RuntimeSettings(BaseModel):
     uvr_chunk_duration_sec: float = 300.0
     # MDX inference window, independent of file chunk duration; smaller uses less RAM.
     uvr_mdx_segment_size: int = Field(default=256, ge=32, le=4096)
+    # MDX inference batch size on GPU (CPU always stays at 1 to bound memory).
+    uvr_mdx_batch_size: int = Field(default=4, ge=1, le=16)
+    # Automatically skip UVR when fast acoustic screening detects clean speech without BGM.
+    uvr_auto_gate_bgm: bool = True
 
     # Local LLM / VLM (Transformers directory or llama.cpp GGUF)
     local_llm_engine: str = "transformers"  # "transformers" | "llama_cpp"

@@ -541,6 +541,11 @@ async def infer_speaker_names(
         failed_windows = []
         successful_windows = 1 if completed else 0
         failed_ids = set()
+        window_concurrency = (
+            min(4, max(1, int(binding.request_kwargs.get("parallel") or 1)))
+            if binding.transport == "llama_cpp"
+            else 1
+        )
         state = {}
         async for targets, visible, response in record_windows(
             cues, prompt, call, budget=prompt_budget(provider, "polish", system),
@@ -549,6 +554,7 @@ async def infer_speaker_names(
             validate=lambda response, targets, visible: _parse_mappings(
                 response, visible, anonymous, named, prompt_source, main,
             ),
+            concurrency=window_concurrency,
         ):
             if isinstance(response, Exception):
                 failed_ids.update(row["index"] for row in targets)

@@ -187,6 +187,11 @@ async def review_speakers(
         return await service._call(prompt, provider_override=provider_override,
                                    stage="speaker_review", system_prompt=SPEAKER_REVIEW_SYSTEM_PROMPT, max_retries=0)
 
+    window_concurrency = (
+        min(4, max(1, int(binding.request_kwargs.get("parallel") or 1)))
+        if binding.transport == "llama_cpp"
+        else 1
+    )
     chunk_number = 0
     decisions = {int(key): value for key, value in report.get("decisions", {}).items() if int(key) in completed}
     state = {}
@@ -198,6 +203,7 @@ async def review_speakers(
         skip_indexes=completed, window_state=state, max_calls=max(32, len(segments) * 4),
         validate=lambda response, targets, visible: _parse_changes(response, targets, visible, allowed,
                                                                    protected_indexes),
+        concurrency=window_concurrency,
     ):
         chunk_number += 1
         try:

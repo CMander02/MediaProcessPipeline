@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import json
 import re
@@ -60,12 +61,16 @@ def compact_metadata(value, budget: int):
 async def record_windows(
     records, build_prompt, call, *, budget, chunk_size=24, overlap=4,
     keep_errors=False, validate=None, skip_indexes=None, window_state=None, max_calls=None,
+    concurrency: int = 1,
 ):
     """Yield bounded replies with read-only overlap and stable source cue IDs.
 
     The prompt factory runs immediately before each request so a caller can update
-    its shared speaker roster between windows. Oversized individual cues are split
-    losslessly; consumers must reconcile results sharing a cue ID.
+    its shared speaker roster between windows. Callers whose prompt factory is
+    stateless across windows may pass concurrency > 1 to execute planned batches
+    in parallel while yielding results in deterministic cue order. Oversized
+    individual cues are split losslessly; consumers must reconcile results
+    sharing a cue ID.
     """
     pending = list(records)
     skipped = set(skip_indexes or ())
@@ -79,6 +84,135 @@ async def record_windows(
             raise RuntimeError(f"人物阶段已达到调用上限 {max_calls}，剩余字幕保留待修复")
         calls += 1
         return await call(prompt)
+
+    if concurrency > 1:
+        async def _run_planned(targets, visible, prompt):
+            try:
+                response = await request(prompt)
+                if validate is not None:
+                    try:
+                        response = validate(response, targets, visible)
+                    except ValueError as exc:
+                        repair = prompt + (
+                            "\n上次输出校验失败。Return complete valid JSON using only the visible cue IDs. "
+                            "Omit unsupported changes. Previous validation error: " + str(exc)[:120]
+                        )
+                        response = validate(await request(repair), targets, visible)
+                return targets, visible, response, None
+            except Exception as exc:
+                if is_length_error(exc):
+                    return targets, visible, None, exc
+                if not keep_errors:
+                    raise
+                return targets, visible, exc, None
+
+        while offset < len(pending):
+            planned: list[tuple[int, int, list[dict], list[dict], str]] = []
+            cursor = offset
+            while cursor < len(pending) and len(planned) < concurrency:
+                if pending[cursor]["index"] in skipped:
+                    cursor += 1
+                    continue
+                count = min(chunk_size, len(pending) - cursor)
+                for position in range(1, count):
+                    if pending[cursor + position]["index"] in skipped:
+                        count = position
+                        break
+                radius = overlap
+                needs_serial_split = False
+                while True:
+                    targets = pending[cursor:cursor + count]
+                    visible = pending[max(0, cursor - radius):cursor + count + radius]
+                    if len({row["index"] for row in targets}) != len(targets):
+                        count = 1
+                        radius = 0
+                        continue
+                    if len({row["index"] for row in visible}) != len(visible):
+                        radius = 0
+                        visible = targets
+                    prompt = build_prompt(targets, visible)
+                    if byte_size(prompt) <= limit:
+                        planned.append((cursor, count, targets, visible, prompt))
+                        cursor += count
+                        break
+                    if count > 1:
+                        count = max(1, count // 2)
+                    elif radius:
+                        radius = 0
+                    else:
+                        needs_serial_split = True
+                        break
+                if needs_serial_split:
+                    break
+
+            if not planned:
+                if cursor >= len(pending):
+                    break
+                offset = cursor
+                single_state: dict = {}
+                async for t, v, r in record_windows(
+                    pending[offset:offset + 1], build_prompt, request,
+                    budget=budget, chunk_size=1, overlap=0,
+                    keep_errors=keep_errors, validate=validate,
+                    skip_indexes=skipped, window_state=single_state,
+                    max_calls=None, concurrency=1,
+                ):
+                    if window_state is not None:
+                        window_state.update(
+                            calls=calls,
+                            completed_indexes=list(single_state.get("completed_indexes", [])),
+                        )
+                    yield t, v, r
+                offset += 1
+                continue
+
+            results = await asyncio.gather(
+                *(_run_planned(t, v, p) for _, _, t, v, p in planned)
+            )
+            for (win_offset, win_count, _t, _v, win_prompt), (
+                targets, visible, response, length_exc
+            ) in zip(planned, results, strict=True):
+                if length_exc is not None:
+                    sub_limit = (
+                        min(limit - 1, max(1, byte_size(win_prompt) // 2))
+                        if is_context_overflow(length_exc)
+                        else limit
+                    )
+                    if is_context_overflow(length_exc):
+                        limit = sub_limit
+                    sub_state: dict = {}
+                    async for t, v, r in record_windows(
+                        pending[win_offset:win_offset + win_count],
+                        build_prompt, request,
+                        budget=sub_limit + (768 if validate else 0),
+                        chunk_size=max(1, win_count // 2) if win_count > 1 else 1,
+                        overlap=0 if win_count <= 1 else overlap,
+                        keep_errors=keep_errors, validate=validate,
+                        skip_indexes=skipped, window_state=sub_state,
+                        max_calls=None, concurrency=1,
+                    ):
+                        if window_state is not None:
+                            window_state.update(
+                                calls=calls,
+                                completed_indexes=list(sub_state.get("completed_indexes", [])),
+                            )
+                        yield t, v, r
+                else:
+                    if window_state is not None:
+                        next_index = (
+                            pending[win_offset + win_count]["index"]
+                            if win_offset + win_count < len(pending)
+                            else None
+                        )
+                        window_state.update(
+                            calls=calls,
+                            completed_indexes=[
+                                row["index"] for row in targets if row["index"] != next_index
+                            ],
+                        )
+                    yield targets, visible, response
+            offset = cursor
+        return
 
     while offset < len(pending):
         if pending[offset]["index"] in skipped:

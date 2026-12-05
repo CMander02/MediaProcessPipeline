@@ -41,6 +41,29 @@ from app.models import Task
 logger = logging.getLogger(__name__)
 
 
+async def _skip_uvr_if_clean_speech(ctx: PipelineContext) -> bool:
+    """Screen source audio for background music; skip UVR when speech is clean."""
+    from app.services.preprocessing.uvr import detect_background_music
+
+    source_audio = _require_audio_file(ctx.audio_path, stage="UVR separation")
+    has_bgm, bgm_metrics = await run_in_thread(detect_background_music, source_audio)
+    ctx.metadata.extra["uvr_bgm_gate"] = {"has_bgm": has_bgm, **bgm_metrics}
+    if has_bgm:
+        return False
+    ctx.vocals_path = source_audio
+    log_event(logger, logging.INFO, "uvr.skipped_clean_speech", **bgm_metrics)
+    await _emit_timeline_event(
+        ctx.task,
+        "uvr.skipped_clean_speech",
+        stage="uvr",
+        step_id="separate",
+        level="info",
+        message="音频未检测到明显背景音乐，已自动跳过 UVR 人声分离",
+        data=bgm_metrics,
+    )
+    return True
+
+
 def _release_uvr_gpu_resources() -> None:
     """Unload UVR before ASR/local LLM steps that need the same GPU memory."""
     import gc
@@ -266,6 +289,12 @@ async def transcribe(ctx: PipelineContext) -> None:
                                 "requires_uvr": ctx.source_flow.requires_uvr,
                             },
                         )
+                elif (
+                    bool(getattr(ctx.rt, "uvr_auto_gate_bgm", True))
+                    and not bool(ctx.task.options.get("force_uvr", False))
+                    and await _skip_uvr_if_clean_speech(ctx)
+                ):
+                    await _raise_if_cancelled(ctx.task.id)
                 else:
                     source_audio = _require_audio_file(ctx.audio_path, stage="UVR separation")
                     try:
