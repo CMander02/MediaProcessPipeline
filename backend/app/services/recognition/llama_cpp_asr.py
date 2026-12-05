@@ -91,14 +91,24 @@ class LlamaCppASRService:
                 progress_callback({"phase": phase, "progress": done / max(1, total),
                                    "message": message, "completed_chunks": done, "total_chunks": total})
         progress(0, 1, "准备 llama.cpp 音频分段", "preparing")
-        decoded = subprocess.run(
-            ["ffmpeg", "-v", "error", "-protocol_whitelist", "file,pipe,crypto,data",
-             "-i", str(audio_file), "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "pipe:1"],
-            capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        if decoded.returncode:
-            raise RuntimeError(f"ffmpeg audio decode failed: {decoded.stderr.decode('utf-8', errors='replace')[:500]}")
-        samples = np.frombuffer(decoded.stdout, dtype=np.float32)
+        samples = None
+        if audio_file.suffix.lower() == ".wav":
+            try:
+                info = sf.info(str(audio_file))
+                if info.samplerate == 16000 and info.channels == 1 and info.frames > 0:
+                    data, _sr = sf.read(str(audio_file), dtype="float32", always_2d=False)
+                    samples = np.asarray(data, dtype=np.float32).reshape(-1)
+            except Exception:
+                samples = None
+        if samples is None:
+            decoded = subprocess.run(
+                ["ffmpeg", "-v", "error", "-protocol_whitelist", "file,pipe,crypto,data",
+                 "-i", str(audio_file), "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "pipe:1"],
+                capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            if decoded.returncode:
+                raise RuntimeError(f"ffmpeg audio decode failed: {decoded.stderr.decode('utf-8', errors='replace')[:500]}")
+            samples = np.frombuffer(decoded.stdout, dtype=np.float32)
         if not len(samples):
             raise RuntimeError("Audio contains no samples")
         duration = len(samples) / 16000
@@ -202,33 +212,63 @@ class LlamaCppASRService:
         if config.get("timestamp_mode", "auto") in {"auto", "qwen_forced"}:
             from app.services.recognition.alignment import get_qwen_forced_aligner
             from app.core.paths import get_workspace_paths
-            temp_root = get_workspace_paths().temporary("asr-alignment")
-            temp_root.mkdir(parents=True, exist_ok=True)
             aligned = []
             aligner = get_qwen_forced_aligner()
+            alignable: list[tuple[int, dict[str, Any]]] = []
+            for i, segment in enumerate(segments):
+                text = segment["text"]
+                if all(char.isspace() or category(char).startswith("P") for char in text):
+                    logger.info(
+                        "Skipping punctuation-only alignment segment %d at %.3f-%.3fs",
+                        i + 1, segment["start"], segment["end"],
+                    )
+                    continue
+                alignable.append((i, segment))
             try:
-                with tempfile.TemporaryDirectory(dir=temp_root) as directory:
-                    wav = Path(directory) / "chunk.wav"
-                    for i, segment in enumerate(segments):
-                        text = segment["text"]
-                        if all(char.isspace() or category(char).startswith("P") for char in text):
-                            logger.info(
-                                "Skipping punctuation-only alignment segment %d at %.3f-%.3fs",
-                                i + 1, segment["start"], segment["end"],
-                            )
-                            continue
-                        progress(i, len(segments), f"正在对齐 {i + 1}/{len(segments)} 段", "aligning")
-                        wav.write_bytes(wav_bytes(AudioChunk(segment["start"], segment["end"])))
-                        units = aligner.align(
-                            wav, text, detected,
-                            model_path=config["aligner_model_path"],
-                            device=str(config.get("aligner_device") or "auto"),
-                        )
+                if hasattr(aligner, "align_batch") and alignable:
+                    batch_audios = [
+                        (samples[round(seg["start"] * 16000):round(seg["end"] * 16000)].copy(), 16000)
+                        for _, seg in alignable
+                    ]
+                    batch_texts = [seg["text"] for _, seg in alignable]
+                    batch_size = max(1, min(32, int(config.get("aligner_batch_size") or 16)))
+                    progress(0, len(alignable), f"正在批量对齐 0/{len(alignable)} 段", "aligning")
+                    batch_units = aligner.align_batch(
+                        batch_audios,
+                        batch_texts,
+                        detected,
+                        model_path=config["aligner_model_path"],
+                        device=str(config.get("aligner_device") or "auto"),
+                        batch_size=batch_size,
+                        progress_callback=lambda done, total: progress(
+                            done, total, f"正在批量对齐 {done}/{total} 段", "aligning"
+                        ),
+                    )
+                    for (orig_idx, segment), units in zip(alignable, batch_units):
                         if not units:
-                            raise RuntimeError(f"Forced alignment returned no timestamps for segment {i + 1}")
+                            raise RuntimeError(f"Forced alignment returned no timestamps for segment {orig_idx + 1}")
                         aligned.extend(_merge_timed_units(
                             units, offset=segment["start"], end_bound=segment["end"]
                         ))
+                else:
+                    temp_root = get_workspace_paths().temporary("asr-alignment")
+                    temp_root.mkdir(parents=True, exist_ok=True)
+                    with tempfile.TemporaryDirectory(dir=temp_root) as directory:
+                        wav = Path(directory) / "chunk.wav"
+                        for orig_idx, segment in alignable:
+                            text = segment["text"]
+                            progress(orig_idx, len(segments), f"正在对齐 {orig_idx + 1}/{len(segments)} 段", "aligning")
+                            wav.write_bytes(wav_bytes(AudioChunk(segment["start"], segment["end"])))
+                            units = aligner.align(
+                                wav, text, detected,
+                                model_path=config["aligner_model_path"],
+                                device=str(config.get("aligner_device") or "auto"),
+                            )
+                            if not units:
+                                raise RuntimeError(f"Forced alignment returned no timestamps for segment {orig_idx + 1}")
+                            aligned.extend(_merge_timed_units(
+                                units, offset=segment["start"], end_bound=segment["end"]
+                            ))
                 segments = aligned
             finally:
                 aligner.release()

@@ -8,6 +8,7 @@ import os
 import platform
 import subprocess
 import sys
+import threading
 from dataclasses import asdict, dataclass
 from typing import Literal
 
@@ -32,6 +33,7 @@ class ComputeCapabilities:
     onnx_providers: tuple[str, ...] = ()
     cpu_count: int = 1
     memory_bytes: int = 0
+    cuda_vram_bytes: int = 0
 
     def gpu_backends(self, component: Component) -> tuple[str, ...]:
         availability = {
@@ -80,12 +82,57 @@ def resolve_compute_device(setting: str, component: Component, capabilities: Com
     )
 
 
+_CAPABILITIES_CACHE_LOCK = threading.Lock()
+_CAPABILITIES_CACHE_KEY: tuple[object, ...] | None = None
+_CAPABILITIES_CACHE_VALUE: ComputeCapabilities | None = None
+_DEFAULT_RESIDENCY_MIN_VRAM_BYTES = 16 * 1024**3
+
+
+def clear_compute_capabilities_cache() -> None:
+    global _CAPABILITIES_CACHE_KEY, _CAPABILITIES_CACHE_VALUE
+    with _CAPABILITIES_CACHE_LOCK:
+        _CAPABILITIES_CACHE_KEY = None
+        _CAPABILITIES_CACHE_VALUE = None
+
+
+def supports_model_residency(
+    capabilities: ComputeCapabilities | None = None,
+    *,
+    min_vram_bytes: int = _DEFAULT_RESIDENCY_MIN_VRAM_BYTES,
+) -> bool:
+    """Return True when GPU VRAM is large enough to keep ASR, aligner, diarization, and local LLM resident."""
+    caps = capabilities if capabilities is not None else detect_compute_capabilities()
+    return bool(caps.cuda_available and caps.cuda_vram_bytes >= min_vram_bytes)
+
+
+def _capabilities_probe_signature() -> tuple[object, ...]:
+    return (
+        id(importlib),
+        id(sys),
+        getattr(sys, "platform", ""),
+        id(platform),
+        id(subprocess.run),
+    )
+
+
 def detect_compute_capabilities() -> ComputeCapabilities:
-    """Probe optional runtimes without making them installation requirements."""
+    """Probe optional runtimes once per process without making them installation requirements."""
+    global _CAPABILITIES_CACHE_KEY, _CAPABILITIES_CACHE_VALUE
+    signature = _capabilities_probe_signature()
+    with _CAPABILITIES_CACHE_LOCK:
+        if _CAPABILITIES_CACHE_VALUE is not None and _CAPABILITIES_CACHE_KEY == signature:
+            return _CAPABILITIES_CACHE_VALUE
+
     torch_cuda = mps = False
+    cuda_vram_bytes = 0
     try:
         torch = importlib.import_module("torch")
         torch_cuda = bool(torch.cuda.is_available())
+        if torch_cuda:
+            try:
+                cuda_vram_bytes = int(torch.cuda.get_device_properties(0).total_memory)
+            except (AttributeError, RuntimeError, OSError, TypeError, ValueError):
+                cuda_vram_bytes = 0
         mps_backend = getattr(getattr(torch, "backends", None), "mps", None)
         mps = bool(mps_backend and mps_backend.is_available())
     except (ImportError, OSError, RuntimeError):
@@ -98,6 +145,18 @@ def detect_compute_capabilities() -> ComputeCapabilities:
             )
             cuda = result.returncode == 0 and "GPU" in result.stdout
         except (OSError, subprocess.TimeoutExpired):
+            pass
+    if cuda and cuda_vram_bytes <= 0:
+        try:
+            mem = subprocess.run(
+                ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+                capture_output=True, text=True, timeout=3, check=False,
+            )
+            if mem.returncode == 0:
+                first_line = (mem.stdout or "").strip().splitlines()
+                if first_line and first_line[0].strip().isdigit():
+                    cuda_vram_bytes = int(first_line[0].strip()) * 1024 * 1024
+        except (OSError, subprocess.TimeoutExpired, ValueError):
             pass
     sherpa_cuda = False
     try:
@@ -122,7 +181,7 @@ def detect_compute_capabilities() -> ComputeCapabilities:
         memory = int(importlib.import_module("psutil").virtual_memory().total)
     except (ImportError, OSError):
         pass
-    return ComputeCapabilities(
+    result_caps = ComputeCapabilities(
         cuda_available=cuda,
         torch_cuda_available=torch_cuda,
         mps_available=mps,
@@ -131,4 +190,9 @@ def detect_compute_capabilities() -> ComputeCapabilities:
         onnx_providers=providers,
         cpu_count=os.cpu_count() or 1,
         memory_bytes=memory,
+        cuda_vram_bytes=cuda_vram_bytes,
     )
+    with _CAPABILITIES_CACHE_LOCK:
+        _CAPABILITIES_CACHE_KEY = signature
+        _CAPABILITIES_CACHE_VALUE = result_caps
+    return result_caps
