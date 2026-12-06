@@ -4,6 +4,7 @@ const path = require('node:path');
 const { finished } = require('node:stream/promises');
 const { pathToFileURL } = require('node:url');
 const { BackendController, SERVER_URL } = require('./backend.cjs');
+const { launchVerifiedInstaller, validateInstallerRequest } = require('./installer.cjs');
 const { discoverProject } = require('./project.cjs');
 const { isAppSender, isAppUrl, isExternalUrl, isHexColor, isLauncherSender } = require('./security.cjs');
 
@@ -30,6 +31,7 @@ let initialPageLoading = false;
 let initialPageError;
 let quitting = false;
 let canQuit = false;
+let pendingInstall = null;
 let state = { phase: 'starting', title: '正在连接 MPP', message: '正在检查本机服务…', project };
 
 function log(message) {
@@ -222,7 +224,35 @@ async function start() {
   // The MPP page's own menu (logo) offers what the hidden native menu had.
   ipcMain.handle('desktop:app-info', (event) => {
     if (!isAppSender(event, window, SERVER_URL)) throw new Error('Unsupported sender');
-    return { owned: backend.owned, version: app.getVersion() };
+    return {
+      owned: backend.owned,
+      version: app.getVersion(),
+      packaged: app.isPackaged,
+      platform: process.platform,
+    };
+  });
+  ipcMain.handle('desktop:install-update', (event, payload) => {
+    if (!isAppSender(event, window, SERVER_URL)) throw new Error('Unsupported sender');
+    if (quitting || pendingInstall) throw new Error('正在执行退出或更新安装');
+    const verified = validateInstallerRequest({
+      filePath: payload?.path,
+      sha256: payload?.sha256,
+    });
+    if (project && settingsFile) {
+      try {
+        fs.writeFileSync(settingsFile, `${JSON.stringify({ project }, null, 2)}\n`, 'utf8');
+      } catch (error) {
+        log(`${new Date().toISOString()} Persisting project before update failed: ${error}\n`);
+      }
+    }
+    pendingInstall = {
+      installerPath: verified.installerPath,
+      relaunchExe: app.isPackaged ? app.getPath('exe') : '',
+      projectDir: project,
+    };
+    log(`${new Date().toISOString()} Scheduled verified update installer: ${verified.installerPath}\n`);
+    setImmediate(() => app.quit());
+    return { scheduled: true, installerPath: verified.installerPath };
   });
   ipcMain.handle('desktop:app-action', async (event, action) => {
     if (!isAppSender(event, window, SERVER_URL)) throw new Error('Unsupported sender');
@@ -286,6 +316,14 @@ if (!app.requestSingleInstanceLock()) {
         await finished(logStream, { cleanup: true }).catch(console.error);
       }
     }).finally(() => {
+      if (pendingInstall) {
+        try {
+          launchVerifiedInstaller(pendingInstall);
+        } catch (error) {
+          console.error('Failed to launch verified update installer:', error);
+        }
+        pendingInstall = null;
+      }
       canQuit = true;
       app.quit();
     });

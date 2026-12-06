@@ -144,4 +144,46 @@ describe("software updates", () => {
     await screen.findByRole("link", { name: "前往 GitHub Release 下载" })
     expect(screen.queryByRole("combobox")).not.toBeInTheDocument()
   })
+
+  it("offers one-click install and restart in desktop app for verified Windows Setup.exe", async () => {
+    const installUpdate = vi.fn().mockResolvedValue({ scheduled: true })
+    ;(window as unknown as { mppDesktopApp?: unknown }).mppDesktopApp = {
+      action: vi.fn(),
+      info: vi.fn(),
+      setTitleBarColors: vi.fn(),
+      installUpdate,
+    }
+    try {
+      const winRelease: UpdateCheckResponse = {
+        ...release,
+        assets: [
+          { name: "MPP-Desktop-0.10.0-Setup.exe", url: "https://github.com/release/setup.exe", size: 456, recommended: true },
+          { name: "SHA256SUMS.txt", url: "https://github.com/release/SHA256SUMS.txt", size: 128, recommended: false },
+        ],
+      }
+      vi.mocked(api.updates.check).mockResolvedValue(winRelease)
+      vi.mocked(api.updates.download).mockResolvedValue({
+        path: "D:\\Video\\tmp\\updates\\0.10.0\\MPP-Desktop-0.10.0-Setup.exe",
+        sha256: "b".repeat(64),
+        asset_name: "MPP-Desktop-0.10.0-Setup.exe",
+        version: "0.10.0",
+        instructions: "退出当前应用后运行安装包，按安装向导完成更新。",
+      })
+
+      render(<SoftwareUpdates mobile={false} />)
+      fireEvent.click(screen.getByRole("button", { name: "检查更新" }))
+      const downloadBtn = await screen.findByRole("button", { name: "下载并校验更新包" })
+      fireEvent.click(downloadBtn)
+      const installBtn = await screen.findByRole("button", { name: "安装更新并重启" })
+      fireEvent.click(installBtn)
+
+      await waitFor(() => expect(installUpdate).toHaveBeenCalledWith({
+        path: "D:\\Video\\tmp\\updates\\0.10.0\\MPP-Desktop-0.10.0-Setup.exe",
+        sha256: "b".repeat(64),
+      }))
+      expect(await screen.findByRole("button", { name: "正在退出并安装更新…" })).toBeDisabled()
+    } finally {
+      delete (window as unknown as { mppDesktopApp?: unknown }).mppDesktopApp
+    }
+  })
 })

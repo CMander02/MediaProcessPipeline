@@ -1,5 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react"
 import { api, getApiClientConfig } from "@/lib/api"
+import { getDesktopApp } from "@/lib/desktop-bridge"
 import type { UpdateCheckResponse, UpdateDownloadResponse } from "@/lib/software-update"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -12,6 +13,7 @@ type UpdateState =
   | { kind: "ready"; release: UpdateCheckResponse }
   | { kind: "downloading"; release: UpdateCheckResponse }
   | { kind: "downloaded"; release: UpdateCheckResponse; download: UpdateDownloadResponse }
+  | { kind: "installing"; release: UpdateCheckResponse; download: UpdateDownloadResponse }
   | { kind: "error"; release: UpdateCheckResponse | null; message: string }
 
 type UpdateSnapshot = { version: string | null; versionError: boolean; state: UpdateState; assetName: string }
@@ -65,6 +67,25 @@ function createUpdateStore() {
     }
   }
 
+  const install = async () => {
+    const { state } = snapshot
+    if (state.kind !== "downloaded") return
+    const bridge = getDesktopApp()
+    if (!bridge?.installUpdate) return
+    publish({ state: { kind: "installing", release: state.release, download: state.download } })
+    try {
+      await bridge.installUpdate({ path: state.download.path, sha256: state.download.sha256 })
+    } catch (error) {
+      publish({
+        state: {
+          kind: "error",
+          release: state.release,
+          message: error instanceof Error ? error.message : "启动更新安装失败",
+        },
+      })
+    }
+  }
+
   return {
     subscribe(listener: () => void) {
       listeners.add(listener)
@@ -74,6 +95,7 @@ function createUpdateStore() {
     ensureVersion,
     check,
     download,
+    install,
     publish,
   }
 }
@@ -93,8 +115,9 @@ export function SoftwareUpdates({ mobile }: { mobile: boolean }) {
   const store = updatesForServer(getApiClientConfig().baseUrl)
   const { version, versionError, state, assetName } = useSyncExternalStore(store.subscribe, store.getSnapshot)
   const release = "release" in state ? state.release : null
-  const busy = state.kind === "checking" || state.kind === "downloading"
+  const busy = state.kind === "checking" || state.kind === "downloading" || state.kind === "installing"
   const externalDownload = mobile || platform.isNative
+  const canInstallInDesktop = Boolean(getDesktopApp()?.installUpdate)
 
   useEffect(() => { store.ensureVersion() }, [store])
 
@@ -134,11 +157,18 @@ export function SoftwareUpdates({ mobile }: { mobile: boolean }) {
           void openRelease(release.release_url)
         }}>前往 GitHub Release 下载</a></Button>
       </div>}
-      {state.kind === "downloaded" && <div role="status" className="space-y-2 rounded-md border p-3 text-sm">
+      {(state.kind === "downloaded" || state.kind === "installing") && <div role="status" className="space-y-2 rounded-md border p-3 text-sm">
         <p>更新包已通过 SHA-256 校验。</p>
         <p className="break-all">文件路径：{state.download.path}</p>
         <p className="break-all text-xs text-muted-foreground">SHA-256：{state.download.sha256}</p>
         <p className="whitespace-pre-wrap">{state.download.instructions}</p>
+        {canInstallInDesktop && (state.download.asset_name.endsWith("-Setup.exe") || state.download.asset_name.endsWith(".dmg")) && (
+          <div className="pt-1">
+            <Button disabled={state.kind === "installing"} onClick={() => void store.install()}>
+              {state.kind === "installing" ? "正在退出并安装更新…" : "安装更新并重启"}
+            </Button>
+          </div>
+        )}
       </div>}
     </CardContent>
   </Card>

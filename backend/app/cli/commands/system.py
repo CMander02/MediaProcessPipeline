@@ -206,3 +206,74 @@ def schedule(
     action: UpdateAction = "enable" if enable else "disable" if disable else "status"
     data = api_call(lambda: configure_schedule(action))
     emit(data, text=lambda: render_fields(data))
+
+
+@update_app.command("install")
+def install(
+    asset: Optional[str] = typer.Option(None, "--asset", help="指定要安装的发布包文件名"),
+    interactive: bool = typer.Option(False, "--interactive", help="显示安装向导而非静默覆盖安装"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="仅下载校验并输出安装命令，不实际执行"),
+):
+    """下载、校验最新 GitHub Release 桌面安装包并覆盖安装到本机。"""
+    import subprocess
+    import sys
+
+    ctx = get_cli_context()
+    if not ctx.is_local or ctx.remote_preference is True:
+        emit_error(
+            "local_update_only", "请使用 mpp --local update install 在本机安装更新。", exit_code=2
+        )
+    data = api_call(lambda: _direct_update(lambda: get_update_checker().download(asset)))
+    installer_path = str(data.get("path") or "")
+    asset_name = str(data.get("asset_name") or "")
+
+    if sys.platform == "win32":
+        if not asset_name.endswith("-Setup.exe"):
+            emit_error(
+                "unsupported_installer",
+                f"当前更新包 {asset_name} 不是 Windows 安装版（-Setup.exe），无法自动覆盖安装。",
+                exit_code=2,
+            )
+        command = [installer_path] if interactive else [installer_path, "/S"]
+    elif sys.platform == "darwin":
+        if not asset_name.endswith(".dmg"):
+            emit_error(
+                "unsupported_installer",
+                f"当前更新包 {asset_name} 不是 macOS 镜像（.dmg）。",
+                exit_code=2,
+            )
+        command = ["open", installer_path]
+    else:
+        emit_error(
+            "unsupported_platform",
+            f"平台 {sys.platform} 请按安装说明手动解压覆盖：{data.get('instructions', '')}",
+            exit_code=2,
+        )
+
+    result = {
+        **data,
+        "command": command,
+        "installed": False,
+        "dry_run": dry_run,
+    }
+    if not dry_run:
+        completed = subprocess.run(command, check=False)
+        if completed.returncode != 0:
+            emit_error(
+                "installer_failed",
+                f"安装程序退出码异常：{completed.returncode}",
+                exit_code=1,
+            )
+        result["installed"] = True
+    emit(
+        result,
+        text=lambda: render_fields(
+            {
+                "version": result.get("version"),
+                "path": result.get("path"),
+                "sha256": result.get("sha256"),
+                "installed": result.get("installed"),
+                "dry_run": result.get("dry_run"),
+            }
+        ),
+    )

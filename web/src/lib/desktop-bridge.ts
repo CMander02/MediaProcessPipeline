@@ -10,17 +10,29 @@ export interface DesktopAppInfo {
   /** The desktop app started the backend and stops it on quit */
   owned: boolean
   version: string
+  packaged?: boolean
+  platform?: string
+}
+
+export interface DesktopUpdateInstallResult {
+  scheduled?: boolean
+  installerPath?: string
 }
 
 export interface DesktopAppBridge {
   action(name: DesktopAction): Promise<unknown>
   info(): Promise<DesktopAppInfo>
   setTitleBarColors(colors: { color: string; symbolColor: string }): Promise<unknown>
+  installUpdate?(payload: { path: string; sha256: string }): Promise<DesktopUpdateInstallResult>
 }
 
-export const desktopApp: DesktopAppBridge | null = typeof window === "undefined"
-  ? null
-  : (window as unknown as { mppDesktopApp?: DesktopAppBridge }).mppDesktopApp ?? null
+export function getDesktopApp(): DesktopAppBridge | null {
+  return typeof window === "undefined"
+    ? null
+    : (window as unknown as { mppDesktopApp?: DesktopAppBridge }).mppDesktopApp ?? null
+}
+
+export const desktopApp: DesktopAppBridge | null = getDesktopApp()
 
 export const isDesktopApp = desktopApp !== null
 

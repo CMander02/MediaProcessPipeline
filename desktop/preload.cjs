@@ -22,5 +22,6 @@ if (window.location.protocol === 'file:' && window.location.pathname.endsWith('/
     action: (name) => ipcRenderer.invoke('desktop:app-action', name),
     info: () => ipcRenderer.invoke('desktop:app-info'),
     setTitleBarColors: (colors) => ipcRenderer.invoke('desktop:title-bar', colors),
+    installUpdate: (payload) => ipcRenderer.invoke('desktop:install-update', payload),
   });
 }
