@@ -41,7 +41,7 @@ def service(monkeypatch, config, tmp_path):
     def decode(args, **kwargs):
         calls.append(args)
         return SimpleNamespace(returncode=0, stdout=samples.tobytes(), stderr=b"")
-    monkeypatch.setattr(module.subprocess, "run", decode)
+    monkeypatch.setattr("subprocess.run", decode)
     audio = tmp_path / "音频 🎧.wav"
     audio.write_bytes(b"input")
     return svc, audio, runtime, calls
@@ -114,7 +114,7 @@ def test_length_limit_retries_shorter_audio_with_ordered_timestamps(
 ):
     svc, audio, runtime, _ = service
     samples = np.concatenate([np.full(16000, (i + 1) / 10, dtype=np.float32) for i in range(duration)])
-    monkeypatch.setattr(module.subprocess, "run", lambda *a, **kw: SimpleNamespace(
+    monkeypatch.setattr("subprocess.run", lambda *a, **kw: SimpleNamespace(
         returncode=0, stdout=samples.tobytes(), stderr=b"",
     ))
     config.update(max_chunk_sec=maximum)

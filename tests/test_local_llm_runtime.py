@@ -193,3 +193,20 @@ def test_missing_startup_files_use_startup_error(startup, key):
     with pytest.raises(module.LocalLlamaCppStartupError):
         runtime.ensure(config)
     assert runtime._process is None
+
+
+def test_slow_http_client_creation_does_not_skip_the_first_probe(monkeypatch, runtime):
+    client_type = httpx.Client
+    requests = []
+
+    def create(**kwargs):
+        module.time.sleep(2)
+
+        def respond(request):
+            requests.append(str(request.url))
+            return httpx.Response(200)
+        return client_type(transport=httpx.MockTransport(respond), **kwargs)
+
+    monkeypatch.setattr(module.httpx, "Client", create)
+    runtime._wait_until_ready(1)
+    assert requests == ["http://localhost:19010/health"]

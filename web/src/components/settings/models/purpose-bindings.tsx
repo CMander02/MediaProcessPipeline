@@ -13,6 +13,8 @@ import { type PurposeModelBindingsProps, type PurposeBindingDef } from "./types"
 import {
   buildProviderModelOptions,
   getRuntimeModelBindings,
+  getProviders,
+  missingProviderKey,
   bindingValue,
   asrBindingValue,
   splitModelValue,
@@ -20,28 +22,22 @@ import {
 } from "./registry-utils"
 import { CardLikeSection } from "./controls"
 
-export function PurposeModelBindings({ settings, updateSetting }: PurposeModelBindingsProps) {
+export function PurposeModelBindings({ settings, updateSetting, updateSettings }: PurposeModelBindingsProps) {
   const readOnly = useContext(SettingsReadOnly)
   const textOptions = buildProviderModelOptions(settings, "llm")
   const asrOptions = buildProviderModelOptions(settings, "asr")
   const visionOptions = buildProviderModelOptions(settings, "vision")
   const embeddingOptions = buildProviderModelOptions(settings, "embedding")
   const runtimeBindings = getRuntimeModelBindings(settings)
+  const providers = getProviders(settings)
 
   const bindings: PurposeBindingDef[] = [
     {
       key: "polish",
-      label: "字幕简单润色",
-      description: "字幕初修、错字修正和轻量断句。",
+      label: "字幕润色",
+      description: "结合上下文修正错字、统一专名和调整断句。",
       options: textOptions,
       fallback: bindingValue(runtimeBindings.polish, "deepseek", settings.deepseek_polish_model, "deepseek-v4-flash"),
-    },
-    {
-      key: "subtitle_refine",
-      label: "字幕二次润色",
-      description: "上下文一致性、专名统一和语气调整。",
-      options: textOptions,
-      fallback: bindingValue(runtimeBindings.subtitle_refine, "deepseek", settings.deepseek_polish_model, "deepseek-v4-flash"),
     },
     {
       key: "analyze",
@@ -53,7 +49,7 @@ export function PurposeModelBindings({ settings, updateSetting }: PurposeModelBi
     {
       key: "summary",
       label: "全文总结",
-      description: "README、章节总结和观点归纳。",
+      description: "生成全文摘要、要点和章节总结。",
       options: textOptions,
       fallback: bindingValue(runtimeBindings.summary, "deepseek", settings.deepseek_summary_model, "deepseek-v4-pro"),
     },
@@ -74,7 +70,7 @@ export function PurposeModelBindings({ settings, updateSetting }: PurposeModelBi
     {
       key: "vision",
       label: "图文理解",
-      description: "小红书图文笔记的 OCR、图片理解和场景描述。",
+      description: "看画面估计说话人数、识别图片文字和理解图文笔记。",
       options: visionOptions,
       fallback: bindingValue(runtimeBindings.vision, "custom-vision-default", settings.vlm_model, "Qwen/Qwen3.5-4B"),
     },
@@ -89,18 +85,26 @@ export function PurposeModelBindings({ settings, updateSetting }: PurposeModelBi
 
   const updateBinding = async (binding: PurposeBindingDef, value: string) => {
     const [providerId, modelId] = splitModelValue(value)
-    await updateSetting("runtime_model_bindings", {
-      ...runtimeBindings,
-      [binding.key]: {
-        provider_id: providerId,
-        model_id: modelId,
-        capability: capabilityForBinding(binding.key),
+    await updateSettings((current) => ({
+      runtime_model_bindings: {
+        ...getRuntimeModelBindings(current),
+        [binding.key]: {
+          provider_id: providerId,
+          model_id: modelId,
+          capability: capabilityForBinding(binding.key),
+        },
       },
-    })
+    }))
   }
 
   return (
     <CardLikeSection title="各步骤的模型">
+      <p className="mb-3 text-sm text-muted-foreground">
+        {readOnly ? "这里只显示已启用的模型。" : <>
+          缺少模型时，先在<a href="#/settings?group=providers" className="mx-1 font-medium text-primary hover:underline">模型服务商</a>
+          中配置 API 或检测 CLI 登录，再在这里选择模型。
+        </>}
+      </p>
       <div className="mb-4 flex items-center justify-between gap-4 rounded-lg border border-border/70 p-3">
         <div className="space-y-1">
           <Label htmlFor="polish-concurrency">润色并发数</Label>
@@ -125,14 +129,25 @@ export function PurposeModelBindings({ settings, updateSetting }: PurposeModelBi
         </Select>
       </div>
       <div className="grid min-w-0 max-w-full grid-cols-1 gap-3 lg:grid-cols-2">
-        {bindings.map((binding) => (
-          <PurposeBindingRow
+        {bindings.map((binding) => {
+          const [providerId] = splitModelValue(binding.fallback)
+          const provider = providers.find((item) => item.id === providerId)
+          let setupLink: { href: string; label: string } | undefined
+          if (provider && missingProviderKey(provider)) {
+            setupLink = { href: "#/settings?group=providers&provider=" + encodeURIComponent(providerId), label: "尚未填写 API Key，去配置" }
+          } else if (providerId === "local" && !settings.local_llm_model_path) {
+            setupLink = { href: "#/settings?group=pipeline&section=local-llm", label: "尚未选择本地模型文件，去配置" }
+          } else if (providerId === "llama_cpp" && !settings.llama_asr_model_path) {
+            setupLink = { href: "#/settings?group=pipeline&section=asr", label: "尚未选择语音识别模型文件，去配置" }
+          }
+          return <PurposeBindingRow
             key={binding.key}
             binding={binding}
             value={binding.fallback}
+            setupLink={setupLink}
             onChange={(value) => updateBinding(binding, value)}
           />
-        ))}
+        })}
       </div>
     </CardLikeSection>
   )
@@ -141,9 +156,11 @@ export function PurposeModelBindings({ settings, updateSetting }: PurposeModelBi
 function PurposeBindingRow({
   binding,
   value,
+  setupLink,
   onChange,
 }: {
   binding: PurposeBindingDef
+  setupLink?: { href: string; label: string }
   value: string
   onChange: (value: string) => Promise<void>
 }) {
@@ -173,6 +190,11 @@ function PurposeBindingRow({
           </SelectGroup>
         </SelectContent>
       </Select>
+      {hasSelectedValue && setupLink && !readOnly && (
+        <a className="self-start text-xs text-primary hover:underline" href={setupLink.href}>
+          {setupLink.label}
+        </a>
+      )}
     </div>
   )
 }

@@ -173,3 +173,33 @@ describe("local compute device settings", () => {
     expect(updateSetting).toHaveBeenLastCalledWith("local_llm_device", "cpu")
   })
 })
+
+
+describe("remote speech recognition", () => {
+  it("explains when MOSS overrides the selected ASR provider and can switch back", () => {
+    const updateSetting = vi.fn().mockResolvedValue(undefined)
+    render(<AsrSettingsControls
+      settings={{ ...settings, asr_provider: "groq", audio_processing_flow: "moss" }}
+      updateSetting={updateSetting} saving={{}} saved={{}} sherpaStatus={null}
+    />)
+    expect(screen.getByText(/当前使用 MOSS/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "切换到标准语音识别" }))
+    expect(updateSetting).toHaveBeenCalledWith("audio_processing_flow", "asr")
+  })
+
+  it.each([
+    ["groq", "Groq API Key", "whisper-large-v3"],
+    ["siliconflow", "硅基流动 API Key", "TeleAI/TeleSpeechASR"],
+  ])("saves %s credentials and the selected model independently", (provider, label, model) => {
+    const updateSetting = vi.fn().mockResolvedValue(undefined)
+    render(<AsrSettingsControls settings={{ ...settings, asr_provider: provider }} updateSetting={updateSetting} saving={{}} saved={{}} sherpaStatus={null} />)
+    const key = screen.getByLabelText(label)
+    expect(key).toHaveAttribute("type", "password")
+    fireEvent.change(key, { target: { value: "test-key" } })
+    fireEvent.blur(key)
+    expect(updateSetting).toHaveBeenCalledWith(provider + "_api_key", "test-key")
+    choose("语音识别模型", model)
+    expect(updateSetting).toHaveBeenCalledWith(provider + "_asr_model", model)
+    expect(screen.queryByText("时间戳模式")).not.toBeInTheDocument()
+  })
+})

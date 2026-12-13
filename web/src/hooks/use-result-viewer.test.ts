@@ -26,7 +26,7 @@ const mocks = vi.hoisted(() => {
 })
 vi.mock("@/platform/use-platform", () => ({ usePlatform: () => mocks.adapter }))
 vi.mock("@/repositories/archive-repository", () => ({ createArchiveRepository: () => mocks.repository }))
-vi.mock("@/hooks/use-app-access-context", () => ({ useAppAccess: () => ({ capabilities: {}, online: mocks.access.online }) }))
+vi.mock("@/hooks/use-app-access-context", () => ({ useAppAccess: () => ({ capabilities: { archive_mutation: true }, online: mocks.access.online }) }))
 vi.mock("@/hooks/use-archives", () => ({ useArchives: () => ({ archives: mocks.archives, refresh: mocks.refresh }) }))
 vi.mock("@/hooks/use-preferences", () => ({ usePreferences: () => ({ prefs: mocks.prefs, update: mocks.updatePrefs }) }))
 vi.mock("@/hooks/use-view-position", () => ({ useViewPosition: () => ({ getSavedPosition: mocks.saved, updateMediaTime: mocks.updateMediaTime, updateActiveTab: mocks.updateActiveTab }) }))
@@ -62,6 +62,18 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 describe("result viewer state", () => {
+  it("keeps the previous summary and speaker review available after a rewrite failed", async () => {
+    mocks.taskGet.mockResolvedValue({
+      id: "task-1", status: "completed", error: null,
+      result: { output_dir: mocks.archive.path, summary_rewrite: { status: "failed", error: "模型暂时不可用" } },
+    })
+    const { result } = renderHook(() => useResultViewer({ archivePath: mocks.archive.path, taskId: "task-1" }))
+    await waitFor(() => expect(result.current.summaryRewriteError).toBe("模型暂时不可用"))
+    await waitFor(() => expect(result.current.summary).toBe("# Summary"))
+    await waitFor(() => expect(result.current.canReviewSpeakers).toBe(true))
+    expect(result.current.taskError).toBeNull()
+  })
+
   it("reloads task state when the workspace changes with the same task ID", async () => {
     const { result } = renderHook(() => useResultViewer({ archivePath: mocks.archive.path, taskId: "task-1" }))
     await waitFor(() => expect(result.current.taskStatus).toBe("completed"))

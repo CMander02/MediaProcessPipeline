@@ -1,4 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react"
+import { createPortal } from "react-dom"
+import { ResultTitleTarget } from "@/components/app-shell/result-title-target"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { HugeiconsIcon } from "@hugeicons/react"
@@ -37,6 +39,8 @@ import {
 import { Progress } from "@/components/ui/progress"
 import { ResizablePanelGroup, ResizablePanel, ResizableHandle } from "@/components/ui/resizable"
 import { DeleteConfirmDialog } from "@/components/delete-confirm-dialog"
+import { SpeakerReviewDialog } from "@/components/result/speaker-review-dialog"
+import { RegenerateDialog } from "@/components/result/regenerate-dialog"
 import { RerunConfirmDialog } from "@/components/rerun-confirm-dialog"
 import { checkpointAction } from "@/lib/task-display"
 import { SpeakerMergeDialog } from "@/components/speaker-merge-dialog"
@@ -57,6 +61,7 @@ import {
 
 export function ResultPageComplete({ archivePath, taskId: taskIdProp, startAt, embedded, onTarget, onDeleted }: ResultViewerProps & { onDeleted?: () => void }) {
   const route = useRoute()
+  const titleTarget = useContext(ResultTitleTarget)
   const container = useRef<HTMLDivElement>(null)
   const [layoutWidth, setLayoutWidth] = useState<number | undefined>(undefined)
   useLayoutEffect(() => {
@@ -170,13 +175,19 @@ export function ResultPageComplete({ archivePath, taskId: taskIdProp, startAt, e
     return () => window.removeEventListener("beforeunload", unload)
   }, [navigationDirty, navigationBusy])
   const [confirmRerun, setConfirmRerun] = useState(false)
+  const [reviewTask, setReviewTask] = useState<string | null>(null)
+  const hasPreview = speakerAutoFill?.status === "needs_review"
+  const reviewLabel = hasPreview ? `查看复核结果（${speakerAutoFill?.candidates ?? 0}）` : "复核说话人"
+  const isReview = Boolean(speakerAutoFill?.mode && speakerAutoFill.mode !== "auto")
+  const openReview = () => setReviewTask(resolvedTaskId ?? null)
   // Renaming from the ⋯ menu: keep focus in the title field instead of returning it to the menu button.
   const renameFromMenu = useRef(false)
   const [errorExpanded, setErrorExpanded] = useState(false)
-  const resumeAction = taskStatus === "paused"
+  const resumeAction = !view.canRerun ? null : taskStatus === "paused"
     ? { label: "继续处理", hint: "从暂停的地方继续" }
     : checkpointAction(taskStatus)
-  const canFullRerun = Boolean(resolvedTaskId) && !isProcessing
+  const subtitleFile = archive?.metadata.content_subtype === "subtitle"
+  const canFullRerun = view.canRerun
   const taskFailed = taskStatus === "failed"
   const taskStalled = taskFailed || taskStatus === "paused" || taskStatus === "cancelled"
   const failedStepLabel = taskFailed
@@ -230,7 +241,8 @@ export function ResultPageComplete({ archivePath, taskId: taskIdProp, startAt, e
 
   const titleArea = editingTitle ? (
     <input
-      className="flex-1 text-sm font-medium bg-transparent border-b border-primary outline-none truncate"
+      className="min-w-0 flex-1 text-sm font-medium bg-transparent border-b border-primary outline-none truncate"
+      aria-label="编辑标题"
       value={titleDraft}
       autoFocus
       onChange={(e) => setTitleDraft(e.target.value)}
@@ -242,16 +254,16 @@ export function ResultPageComplete({ archivePath, taskId: taskIdProp, startAt, e
     />
   ) : (
     <div className="flex-1 flex items-center gap-1.5 min-w-0">
-      <span className="truncate text-sm font-medium md:hidden">{displayTitle}</span>
-      <button
+      <span className={cn("truncate text-sm font-medium", view.canEditArchive && "md:hidden")}>{displayTitle}</span>
+      {view.canEditArchive && <button
         className="group hidden min-w-0 items-center gap-1 truncate text-left text-sm font-medium transition-colors hover:text-primary md:flex"
         onClick={startEditTitle}
         title="点击编辑标题"
       >
         <span className="truncate">{displayTitle}</span>
         <HugeiconsIcon icon={PencilEdit01Icon} className="h-3.5 w-3.5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" />
-      </button>
-      {sourceHref && !showSourcePreview && (
+      </button>}
+      {sourceHref && (!showSourcePreview || (compactSource && titleTarget && !embedded)) && (
         <a
           href={sourceHref}
           target="_blank"
@@ -289,9 +301,9 @@ export function ResultPageComplete({ archivePath, taskId: taskIdProp, startAt, e
                 ? "text-foreground"
                 : "text-muted-foreground",
             )}
-            title={subtitleSourceType === "platform" ? "字幕来自平台" : subtitleSourceType === "asr" ? "字幕由 ASR 生成" : "字幕来源未记录"}
+            title={subtitleFile ? "直接导入的字幕" : subtitleSourceType === "platform" ? "字幕来自平台" : subtitleSourceType === "asr" ? "字幕由 ASR 生成" : "字幕来源未记录"}
           >
-            {subtitleSourceType === "platform" ? "平台" : subtitleSourceType === "asr" ? "ASR" : "来源未记录"}
+            {subtitleFile ? "原字幕" : subtitleSourceType === "platform" ? "平台" : subtitleSourceType === "asr" ? "ASR" : "来源未记录"}
           </span>
         )}
         {isPolished && (
@@ -303,7 +315,7 @@ export function ResultPageComplete({ archivePath, taskId: taskIdProp, startAt, e
     </div>
   )
   const processingBadge = isProcessing && (
-    <span className="text-xs text-foreground flex items-center gap-1">
+    <span className="shrink-0 text-xs text-foreground flex items-center gap-1">
       <HugeiconsIcon icon={Loading03Icon} className="h-3 w-3 animate-spin" />
       处理中
     </span>
@@ -324,15 +336,27 @@ export function ResultPageComplete({ archivePath, taskId: taskIdProp, startAt, e
           }
         }}
       >
-        {capabilities.archive_mutation && !editingTitle && (
+        {view.canEditArchive && !editingTitle && (
           <DropdownMenuItem onClick={() => { renameFromMenu.current = true; startEditTitle() }}>
             <HugeiconsIcon icon={PencilEdit01Icon} className="h-4 w-4" />
             重命名
           </DropdownMenuItem>
         )}
-        {capabilities.archive_mutation && !editingTitle && (resumeAction || canFullRerun) && <DropdownMenuSeparator />}
-        {resumeAction && (
-          <DropdownMenuItem disabled={resuming} onClick={handleResumeFromCheckpoint} title={resumeAction.hint}>
+        {view.canEditArchive && !editingTitle && (resumeAction || canFullRerun) && <DropdownMenuSeparator />}
+        {view.canReviewSpeakers && (
+          <DropdownMenuItem disabled={view.rerunBlocked} onClick={openReview}>
+            <HugeiconsIcon icon={PlayCircleIcon} className="size-4" />
+            {reviewLabel}…
+          </DropdownMenuItem>
+        )}
+        {view.canRerunTranscript && (
+          <DropdownMenuItem disabled={view.rerunBlocked} onClick={() => view.setRerunStage("summary")}>
+            <HugeiconsIcon icon={AiMagicIcon} className="size-4" />
+            选择重新处理的步骤…
+          </DropdownMenuItem>
+        )}
+        {resumeAction && !(taskStatus === "completed" && view.canRerunTranscript) && (
+          <DropdownMenuItem disabled={resuming || navigationDirty || navigationBusy} onClick={handleResumeFromCheckpoint} title={resumeAction.hint}>
             <HugeiconsIcon
               icon={resuming ? Loading03Icon : taskStatus === "paused" ? PlayIcon : taskStatus === "completed" ? AiMagicIcon : PlayCircleIcon}
               className={resuming ? "h-4 w-4 animate-spin" : "h-4 w-4"}
@@ -341,7 +365,7 @@ export function ResultPageComplete({ archivePath, taskId: taskIdProp, startAt, e
           </DropdownMenuItem>
         )}
         {canFullRerun && (
-          <DropdownMenuItem disabled={rerunning} onClick={() => setConfirmRerun(true)} title="删除已生成的字幕、说话人、摘要和导图后从头处理">
+          <DropdownMenuItem disabled={rerunning || navigationDirty || navigationBusy} onClick={() => setConfirmRerun(true)} title="删除已生成的字幕、说话人、摘要和导图后从头处理">
             <HugeiconsIcon icon={rerunning ? Loading03Icon : RefreshIcon} className={rerunning ? "h-4 w-4 animate-spin" : "h-4 w-4"} />
             {rerunning ? "正在加入队列" : "全部重新处理…"}
           </DropdownMenuItem>
@@ -367,16 +391,49 @@ export function ResultPageComplete({ archivePath, taskId: taskIdProp, startAt, e
     </DropdownMenu>
   )
 
+  const mediaNotice = subtitleFile ? "仅字幕" : taskFailed ? "处理失败，音视频不可用" : archive?.metadata.media_removed === true
+    ? "本地音视频已清理" : archive?.media_file ? "本地音视频不可播放" : "本地未保存音视频"
+  const sourceToggle = (
+    <Button size="sm" variant="ghost" className="h-7 shrink-0 px-2 text-xs" title={mediaNotice}
+      aria-expanded={sourceExpanded} aria-controls="result-source-panel"
+      onClick={() => setExpandedSource(sourceExpanded ? null : archivePath)}>
+      {sourceExpanded ? "折叠侧栏" : "展开侧栏"}
+    </Button>
+  )
+  const heading = phoneAvLayout ? (
+    <span className="truncate text-sm font-medium">{displayTitle}</span>
+  ) : (
+    <>
+      <Button className="hidden shrink-0 md:inline-flex" variant="ghost" size="icon-sm"
+        aria-label="返回文件列表" title="返回文件列表" onClick={() => navigate(libraryHash())}>
+        <HugeiconsIcon icon={ArrowLeft01Icon} className="size-4" />
+      </Button>
+      {titleArea}
+      {processingBadge}
+      {compactSource && titleTarget && (
+        <div data-testid="result-source-bar" className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
+          {!subtitleFile && <span className="hidden xl:inline">{mediaNotice}</span>}
+          {sourceToggle}
+        </div>
+      )}
+      {moreMenu}
+    </>
+  )
+
   const speakerTools = {
     hints: speakerHints,
-    onAutoFill: resolvedTaskId && online && capabilities.archive_mutation && !isProcessing ? () => void handleAutoFillSpeakers() : undefined,
+    onAutoFill: view.canReviewSpeakers && !view.rerunBlocked ? () => void handleAutoFillSpeakers() : undefined,
+    onReview: view.canReviewSpeakers && !view.rerunBlocked ? openReview : undefined,
+    reviewLabel,
+    reviewing: isProcessing && isReview && ["queued", "running"].includes(speakerAutoFill?.status ?? ""),
+    reviewError: isReview && speakerAutoFill?.status === "failed" ? speakerAutoFill.error ?? "未知原因" : null,
     autoFill: {
-      busy: autoFilling || (isProcessing && ["queued", "running"].includes(speakerAutoFill?.status ?? "")),
-      error: speakerAutoFill?.status === "failed" ? speakerAutoFill.error ?? "未知原因" : null,
+      busy: autoFilling || (isProcessing && !isReview && ["queued", "running"].includes(speakerAutoFill?.status ?? "")),
+      error: !isReview && speakerAutoFill?.status === "failed" ? speakerAutoFill.error ?? "未知原因" : null,
     },
     // The summary and mind map tabs say it themselves while they are open.
     stale: derivedContentStale && !isProcessing && !["summary", "mindmap"].includes(view.activeTab),
-    onRegenerate: resolvedTaskId && online ? () => void handleRegenerateDerived() : undefined,
+    onRegenerate: view.canRerunTranscript && !view.rerunBlocked ? handleRegenerateDerived : undefined,
     regenerating,
   }
 
@@ -437,7 +494,7 @@ export function ResultPageComplete({ archivePath, taskId: taskIdProp, startAt, e
           onSeek={seekTo}
           onRenameSpeaker={handleRenameSpeaker}
           renaming={renamingSpeaker}
-          editingDisabled={hasUnsavedTranscript || Boolean(mergeInfo)}
+          editingDisabled={!view.canEditArchive || hasUnsavedTranscript || Boolean(mergeInfo)}
           collapsed={prefs.speakerPanelCollapsed}
           onCollapsedChange={(value) => updatePrefs({ speakerPanelCollapsed: value })}
           {...speakerTools}
@@ -448,22 +505,16 @@ export function ResultPageComplete({ archivePath, taskId: taskIdProp, startAt, e
   )
   const contentPane = <ResultContentPane view={view}
     mobileOverview={phoneAvLayout ? <MobileMediaOverview view={view} actions={moreMenu} /> : undefined}
-    mobileSpeakers={phoneAvLayout && subtitles.length > 0 ? <SpeakerPanel compact subtitles={speakerSubtitles} quality={speakerQuality} duration={duration} currentTime={currentTime} onSeek={seekTo} onRenameSpeaker={handleRenameSpeaker} renaming={renamingSpeaker} editingDisabled={hasUnsavedTranscript || Boolean(mergeInfo)} {...speakerTools} /> : undefined}
+    mobileSpeakers={phoneAvLayout && subtitles.length > 0 ? <SpeakerPanel compact subtitles={speakerSubtitles} quality={speakerQuality} duration={duration} currentTime={currentTime} onSeek={seekTo} onRenameSpeaker={handleRenameSpeaker} renaming={renamingSpeaker} editingDisabled={!view.canEditArchive || hasUnsavedTranscript || Boolean(mergeInfo)} {...speakerTools} /> : undefined}
   />
 
 
   return (
     <div ref={container} className={cn("flex h-full min-w-0 flex-col", mobileNoteLayout && "overflow-hidden")}>
-      {/* Title bar */}
-      {!embedded && !phoneAvLayout && <div className="flex shrink-0 items-center gap-2 border-b px-2 py-1.5 sm:gap-3 sm:px-4 sm:py-2">
-        <Button className="hidden md:inline-flex" variant="ghost" size="sm" onClick={() => navigate(libraryHash())}>
-          <HugeiconsIcon icon={ArrowLeft01Icon} className="h-4 w-4 mr-1" />
-          返回
-        </Button>
-        {titleArea}
-        {processingBadge}
-        {moreMenu}
-      </div>}
+      {!embedded && titleTarget && createPortal(heading, titleTarget)}
+      {!embedded && titleTarget === undefined && !phoneAvLayout && (
+        <div className="flex shrink-0 items-center gap-2 border-b px-2 py-1.5 sm:px-4">{heading}</div>
+      )}
 
       {!embedded && !phoneAvLayout && showFlowDiagnostics && (taskFlow || recentTimelineEvents.length > 0) && (
         <div className="shrink-0 border-b bg-background px-4 py-3">
@@ -541,6 +592,20 @@ export function ResultPageComplete({ archivePath, taskId: taskIdProp, startAt, e
         </div>
       )}
 
+      {view.summaryRewriteError && !isProcessing && view.activeTab === "summary" && (
+        <div role="alert" className="flex shrink-0 items-center gap-3 border-b border-destructive/20 bg-destructive/5 px-4 py-2 text-sm">
+          <div className="min-w-0 flex-1">
+            <p className="font-medium">摘要未更新，原归档已保留</p>
+            <p className="max-h-20 overflow-y-auto break-words text-xs text-destructive">{view.summaryRewriteError}</p>
+          </div>
+          {view.canRerunTranscript && (
+            <Button size="sm" variant="outline" disabled={view.rerunBlocked} onClick={() => view.setRerunStage("summary")}>
+              重试
+            </Button>
+          )}
+        </div>
+      )}
+
       {/* Error display */}
       {!embedded && !phoneAvLayout && taskFailed && taskError && (
         <div role="alert" className="mx-4 mt-2 shrink-0 space-y-2 rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm">
@@ -571,12 +636,14 @@ export function ResultPageComplete({ archivePath, taskId: taskIdProp, startAt, e
         </div>
       )}
 
-      {compactSource && <div data-testid="result-source-bar" className="flex min-w-0 shrink-0 items-center gap-2 border-b bg-muted/20 px-4 py-2 text-xs text-muted-foreground">
-        {embedded && <>{titleArea}{processingBadge}{moreMenu}</>}
-        <span className="min-w-0">{taskFailed ? "处理失败，音视频不可用" : archive?.metadata.media_removed === true ? "本地音视频已清理" : archive?.media_file ? "本地音视频不可播放" : "本地未保存音视频"}</span>
-        {sourceHref && <a href={sourceHref} target="_blank" rel="noopener noreferrer" className="truncate text-primary hover:underline">打开原始链接</a>}
-        <Button size="sm" variant="ghost" className="ml-auto h-7 shrink-0 px-2 text-xs" aria-expanded={sourceExpanded} aria-controls="result-source-panel" onClick={() => setExpandedSource(sourceExpanded ? null : archivePath)}>{sourceExpanded ? "折叠侧栏" : "展开侧栏"}</Button>
-      </div>}
+      {compactSource && (embedded || titleTarget === undefined) && (
+        <div data-testid="result-source-bar" className="flex min-w-0 shrink-0 items-center gap-2 border-b bg-muted/20 px-4 py-2 text-xs text-muted-foreground">
+          {embedded && <>{titleArea}{processingBadge}{moreMenu}</>}
+          <span className="min-w-0">{mediaNotice}</span>
+          {sourceHref && <a href={sourceHref} target="_blank" rel="noopener noreferrer" className="truncate text-primary hover:underline">打开原始链接</a>}
+          <div className="ml-auto">{sourceToggle}</div>
+        </div>
+      )}
       {embedded && compactSource && taskError && <p role="alert" className="shrink-0 px-4 py-2 text-sm text-destructive">{taskError}</p>}
       <div className="flex-1 min-h-0 relative">
         {phoneAvLayout ? (
@@ -647,6 +714,29 @@ export function ResultPageComplete({ archivePath, taskId: taskIdProp, startAt, e
         onDeleted={onDeleted ?? (() => navigate(libraryHash()))}
       />
 
+      {reviewTask && reviewTask === resolvedTaskId && view.canReviewSpeakers && (
+        <SpeakerReviewDialog
+          key={reviewTask}
+          taskId={reviewTask}
+          mediaRef={mediaUrl ? view.mediaRef : undefined}
+          onSeek={seekTo}
+          hasPreview={hasPreview}
+          disabled={view.rerunBlocked}
+          onStart={view.startSpeakerReview}
+          onApply={view.applySpeakerReview}
+          onClose={() => setReviewTask(null)}
+        />
+      )}
+      {view.rerunStage && view.canRerunTranscript && (
+        <RegenerateDialog
+          stage={view.rerunStage}
+          onStageChange={view.setRerunStage}
+          onConfirm={view.handleRerunStage}
+          pending={view.regenerating}
+          disabled={view.rerunBlocked}
+          hasSummary={Boolean(summary)}
+        />
+      )}
       <RerunConfirmDialog
         open={confirmRerun}
         onOpenChange={setConfirmRerun}

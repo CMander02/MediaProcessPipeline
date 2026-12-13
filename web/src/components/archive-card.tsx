@@ -23,7 +23,7 @@ import { ArchiveCoverFallback } from "@/components/archive-cover-fallback"
 import { PlatformIcon } from "@/components/platform-icon"
 import { HugeiconsIcon } from "@hugeicons/react"
 import {
-  Video01Icon, MusicNote01Icon, Note01Icon, Image01Icon, FolderOpenIcon, PencilEdit01Icon, Delete01Icon,
+  Video01Icon, MusicNote01Icon, Note01Icon, SubtitleIcon, Image01Icon, FolderOpenIcon, PencilEdit01Icon, Delete01Icon,
   Loading03Icon, RefreshIcon, PauseIcon, PlayIcon, PlayCircleIcon, AiMagicIcon, FileVideoIcon,
   MoreHorizontalIcon, Tick02Icon,
 } from "@hugeicons/core-free-icons"
@@ -97,8 +97,9 @@ export function ArchiveCard({
     ? archive.metadata.content_subtype
     : null
   const isImageNote = archive.has_image || contentSubtype === "image_note"
-  const isTextNote = contentSubtype === "text_note" || (archive.metadata.media_removed === true && !archive.has_image)
-  const mediaLabel = archive.has_video ? "视频" : isImageNote ? "图文" : isTextNote ? "正文" : "音频"
+  const isSubtitle = contentSubtype === "subtitle"
+  const isTextNote = isSubtitle || contentSubtype === "text_note" || (archive.metadata.media_removed === true && !archive.has_image)
+  const mediaLabel = archive.has_video ? "视频" : isImageNote ? "图文" : isSubtitle ? "字幕" : isTextNote ? "正文" : "音频"
   const metadataStatus = typeof archive.metadata?.status === "string" ? archive.metadata.status : null
   const errorDetail = typeof archive.metadata?.error === "string" ? archive.metadata.error : "任务处理失败，点开查看详情"
   const status = archive.processing
@@ -307,7 +308,7 @@ export function ArchiveCard({
                 <span className={cn("min-w-0 truncate tabular-nums", uploader && "max-md:hidden")}>{formatArchiveTime(archive.created_at, archive.date)}</span>
                 <span className="flex shrink-0 items-center" title={mediaLabel}>
                   <HugeiconsIcon
-                    icon={archive.has_video ? Video01Icon : isImageNote ? Image01Icon : isTextNote ? Note01Icon : MusicNote01Icon}
+                    icon={archive.has_video ? Video01Icon : isImageNote ? Image01Icon : isSubtitle ? SubtitleIcon : isTextNote ? Note01Icon : MusicNote01Icon}
                     className="h-3.5 w-3.5"
                     strokeWidth={1.75}
                   />

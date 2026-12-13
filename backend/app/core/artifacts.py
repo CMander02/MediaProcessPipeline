@@ -85,6 +85,36 @@ class ArtifactStore:
         return target
 
     @uses_workspace
+    def replace_group(
+        self, task_id, output_dir: Path, contents: dict[str, str], expected: dict[str, str | None],
+    ) -> None:
+        """Replace related outputs only if their inputs and prior files are unchanged."""
+        with _write_lock:
+            for name, before in expected.items():
+                path = self._path(output_dir, name)
+                if (path.read_text(encoding="utf-8") if path.exists() else None) != before:
+                    raise FileExistsError(f"{name} 在生成期间已修改，请使用最新内容重试")
+            for name, content in contents.items():
+                self._validate(self._path(output_dir, name), content)
+            saved = []
+            try:
+                for name, content in contents.items():
+                    atomic_write_text(self._path(output_dir, name), content)
+                    saved.append(name)
+                self.tasks.save_artifacts(task_id, [
+                    (name, content, artifact_content_type(name)) for name, content in contents.items()
+                ])
+            except Exception:
+                for name in reversed(saved):
+                    path = self._path(output_dir, name)
+                    if expected[name] is None:
+                        path.unlink(missing_ok=True)
+                    else:
+                        atomic_write_text(path, expected[name])
+                raise
+            self._changed(output_dir)
+
+    @uses_workspace
     def read(self, task_id, output_dir: Path | str, filename: str) -> dict:
         target = self._path(output_dir, filename)
         if target.exists():

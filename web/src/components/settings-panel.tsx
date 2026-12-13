@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { api, type BilibiliAuthStatus, type Settings, type TwitterAuthStatus, type XiaohongshuAuthStatus, type YtdlpStatus } from "@/lib/api"
+import { api, type BilibiliAuthStatus, type Settings, type TwitterAuthStatus, type XiaohongshuAuthStatus, type YoutubeAccessCheck, type YtdlpStatus } from "@/lib/api"
 import { usePreferences } from "@/hooks/use-preferences"
 import { systemNotificationsAvailable } from "@/hooks/use-task-notifications"
 import { OptionSelect, ProxySetting, SettingRow } from "@/components/settings/setting-controls"
@@ -23,126 +23,38 @@ import { LocalModelSection, ProviderSummary, PurposeModelBindings, RegistrySetti
 import { getProviderModels, getProviders, getRuntimeModelBindings } from "@/components/settings/models/registry-utils"
 import { BilibiliCard, PlaceholderSection, TwitterCard, XiaohongshuCard, YoutubeCard, ZhihuCard } from "@/components/settings/source-cards"
 import { HugeiconsIcon } from "@hugeicons/react"
-import { ArrowLeft01Icon, ArrowRight01Icon, Loading03Icon, Moon02Icon, Search01Icon, Sun01Icon, Tick02Icon } from "@hugeicons/core-free-icons"
+import {
+  ArrowLeft01Icon, ArrowRight01Icon, ComputerIcon, ComputerPhoneSyncIcon, CubeIcon,
+  Database01Icon, InformationCircleIcon, Loading03Icon, Moon02Icon, Route01Icon,
+  Search01Icon, Settings01Icon, SlidersHorizontalIcon, Sun01Icon, Tick02Icon, UserIcon,
+} from "@hugeicons/core-free-icons"
 import { NativeConnectionSettings } from "@/components/native-connection"
 import { OfflineSyncStatus } from "@/components/offline-sync-status"
 import { usePlatform } from "@/platform/use-platform"
 import { getThemePreference, setThemePreference, type ThemePreference } from "@/lib/theme"
 import { useAppAccess } from "@/hooks/use-app-access-context"
 import { mediaPolicies } from "@/lib/media-retention"
-import { workflowDefaults } from "@/lib/workflow"
+import { subtitleMode, workflowDefaults, workflowForServer } from "@/lib/workflow"
 import { WorkflowControls } from "@/components/workflow-controls"
 import { buildHash, navigate, useRoute } from "@/lib/router"
 
-// --- Groups ---
+import { GROUPS, isGroupId, type GroupId, type SectionDef } from "@/components/settings/groups"
 
-type GroupId = "general" | "pipeline" | "providers" | "sources" | "storage" | "devices" | "advanced" | "system"
-
-interface SectionDef {
-  id: string
-  title: string
-  /** What is inside, for the settings search */
-  keywords?: string
-  /** Editable on phones and in the Android app; there the rest is shown read-only */
-  mobile?: boolean
-}
-
-interface GroupDef {
-  id: GroupId
-  label: string
-  description: string
-  sections: SectionDef[]
-}
-
-// Grouped by the decision being made; 处理流程 follows the order a task goes through.
-const GROUPS: GroupDef[] = [
-  {
-    id: "general",
-    label: "常规",
-    description: "外观、启动页和日常使用的习惯。",
-    sections: [
-      { id: "appearance", title: "外观", mobile: true, keywords: "主题 深色 浅色 跟随系统 暗色 外观" },
-      { id: "startup", title: "启动页面", mobile: true, keywords: "启动页面 文件列表 上次打开的归档" },
-      { id: "playback", title: "播放", mobile: true, keywords: "循环播放 视频 音频" },
-      { id: "intake", title: "新建处理", mobile: true, keywords: "剪贴板 链接 粘贴 拖入 Ctrl+N 完成或失败时通知 系统通知 提醒" },
-    ],
-  },
-  {
-    id: "pipeline",
-    label: "处理流程",
-    description: "选择新任务默认执行的步骤，并配置各步骤的模型。提交任务时可以临时调整。",
-    sections: [
-      { id: "workflow", title: "默认流程", mobile: true, keywords: "默认流程 步骤 勾选 跳过 人声分离 ASR 润色 摘要 导图" },
-      { id: "audio-flow", title: "音频流程", keywords: "默认处理方式 标准语音识别 MOSS 一体化识别 说话人分离 SPEAKER" },
-      { id: "uvr", title: "人声分离", keywords: "人声分离 UVR 背景音乐 默认模型 模型目录 运行设备 分段 检查本机 UVR" },
-      { id: "asr", title: "语音识别", keywords: "语音识别 ASR 服务 llama.cpp Qwen3-ASR sherpa-onnx SiliconFlow 时间戳 VAD 强制对齐 ForcedAligner pyannote 说话人模型 分段并发 GGUF mmproj Whisper SenseVoice Paraformer CUDA GPU CPU MPS Metal 硅基流动" },
-      { id: "models", title: "各步骤的模型", keywords: "模型用途 Claude GPT Gemini Antigravity 字幕简单润色 字幕二次润色 字幕分析 全文总结 思维导图 图文理解 知识库向量 润色并发数 绑定" },
-      { id: "local-llm", title: "本地大模型", keywords: "本地大模型 LLM 推理引擎 GGUF Transformers Hugging Face 运行设备 CPU GPU CUDA MPS Metal 上下文 数据类型 显存" },
-      { id: "inference", title: "推理模式", keywords: "推理模式 半重叠推理 显存 detail.md 视频详情" },
-      { id: "knowledge", title: "知识库索引", mobile: true, keywords: "知识库 Embedding 向量 自动索引 API 地址 API Base API Key 模型 向量维度" },
-    ],
-  },
-  {
-    id: "providers",
-    label: "模型服务商",
-    description: "API 和 OAuth 服务商，以及它们提供的模型。",
-    sections: [{ id: "providers", title: "模型服务商", keywords: "模型服务商 服务商 Provider API Key API 地址 API Base 接口模式 DeepSeek SiliconFlow OpenAI Anthropic Claude GPT Gemini OAuth Codex Kimi Qoder QoderCN Antigravity 硅基流动 密钥 获取模型 同步模型 添加模型" }],
-  },
-  {
-    id: "sources",
-    label: "来源与账号",
-    description: "各平台的登录状态、下载和字幕设置。",
-    sections: [
-      { id: "bilibili", title: "哔哩哔哩", keywords: "哔哩哔哩 B站 扫码登录 Cookie 首选清晰度 平台字幕 字幕引擎 WBI 语言优先级 防串字幕 覆盖率 旧接口" },
-      { id: "youtube", title: "YouTube", keywords: "YouTube cookies.txt 浏览器 cookies 代理" },
-      { id: "twitter", title: "X", keywords: "X Twitter 推特 登录 长文" },
-      { id: "xiaoyuzhou", title: "小宇宙", keywords: "小宇宙 播客 单集 m4a" },
-      { id: "xiaohongshu", title: "小红书", keywords: "小红书 图文笔记 图片获取顺序 登录 浏览器采集" },
-      { id: "zhihu", title: "知乎", keywords: "知乎 想法 回答 浏览器兜底 后台最小化" },
-    ],
-  },
-  {
-    id: "storage",
-    label: "存储与网络",
-    description: "资料库放在哪里、媒体保留多少、走什么网络，以及同时下载几个。",
-    sections: [
-      { id: "library", title: "资料库位置", keywords: "资料库位置 数据根目录 路径 媒体保留 清理" },
-      { id: "network", title: "网络", keywords: "网络 代理 proxy 系统代理 无代理 自定义 SOCKS" },
-      { id: "queue", title: "队列", keywords: "队列 并行下载数 VLM 并发 VLM 超时" },
-    ],
-  },
-  {
-    id: "devices",
-    label: "多设备与同步",
-    description: "连接远程服务器、同步文本归档并选择任务执行节点。",
-    sections: [{ id: "multi-device", title: "多设备与同步", mobile: true, keywords: "远程服务器 Token 密钥 节点 ID 名称 同步 上传 下载 算力 在线 离线 默认优先 执行设备 拉取" }],
-  },
-  {
-    id: "advanced",
-    label: "高级",
-    description: "yt-dlp、网页抓取、远程访问和日志。",
-    sections: [
-      { id: "ytdlp", title: "yt-dlp", keywords: "yt-dlp 自动更新 重启后端 版本" },
-      { id: "scraping", title: "网页抓取", keywords: "网页抓取 Defuddle Playwright Jina Reader 超时 绕过缓存 API Key" },
-      { id: "access", title: "访问控制", keywords: "访问控制 API Token 令牌 密码 密钥 远程文件系统" },
-      { id: "logs", title: "日志", mobile: true, keywords: "日志 错误 后端" },
-    ],
-  },
-  {
-    id: "system",
-    label: "关于与系统",
-    description: "查看软件版本、检查更新并下载更新包。",
-    sections: [{ id: "software-updates", title: "软件更新", mobile: true, keywords: "软件版本 版本 更新 检查更新 下载 校验 GitHub Release 更新日志" }],
-  },
-]
-
-function isGroupId(value: string | undefined): value is GroupId {
-  return GROUPS.some((group) => group.id === value)
+const groupIcons = {
+  general: Settings01Icon,
+  pipeline: Route01Icon,
+  providers: CubeIcon,
+  sources: UserIcon,
+  storage: Database01Icon,
+  devices: ComputerPhoneSyncIcon,
+  advanced: SlidersHorizontalIcon,
+  system: InformationCircleIcon,
 }
 
 export function SettingsPanel() {
   const platform = usePlatform()
-  const { online } = useAppAccess()
+  const { online, capabilities } = useAppAccess()
+  const workflowVersion = capabilities?.workflow_version
   const [settings, setSettings] = useState<Settings | null>(null)
   const latestSettings = useRef<Settings | null>(null)
   const settingsWrites = useRef<Promise<unknown>>(Promise.resolve())
@@ -157,7 +69,6 @@ export function SettingsPanel() {
   const [apiTokenInput, setApiTokenInput] = useState("")
   const [authenticating, setAuthenticating] = useState(false)
   const [themePreference, setThemePreferenceState] = useState<ThemePreference>(getThemePreference)
-  const [darkMode, setDarkMode] = useState(() => document.documentElement.classList.contains("dark"))
   const { prefs, update: updatePrefs } = usePreferences()
   const [notificationPermission, setNotificationPermission] = useState<NotificationPermission | "unsupported">(
     () => (systemNotificationsAvailable() ? Notification.permission : "unsupported"),
@@ -184,6 +95,7 @@ export function SettingsPanel() {
   const [ytdlpMessage, setYtdlpMessage] = useState<string | null>(null)
 
   // Bilibili auth status (needed for sidebar dot indicator)
+  const [youtubeCheck, setYoutubeCheck] = useState<{ key: string; result: YoutubeAccessCheck | null } | null>(null)
   const [biliStatus, setBiliStatus] = useState<BilibiliAuthStatus | null>(null)
   const [twitterStatus, setTwitterStatus] = useState<TwitterAuthStatus | null>(null)
   const [xiaohongshuStatus, setXiaohongshuStatus] = useState<XiaohongshuAuthStatus | null>(null)
@@ -248,6 +160,8 @@ export function SettingsPanel() {
     try {
       await api.auth.unlock(apiTokenInput)
       await loadSettings()
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : String(error))
     } finally {
       setAuthenticating(false)
     }
@@ -258,6 +172,9 @@ export function SettingsPanel() {
       const write = settingsWrites.current.then(async () => {
         if (!latestSettings.current) return false
         const updates = change(latestSettings.current)
+        if (workflowVersion === 1 && updates.pipeline_workflow) {
+          updates.pipeline_workflow = workflowForServer(updates.pipeline_workflow as NonNullable<Settings["pipeline_workflow"]>, workflowVersion)
+        }
         const keys = Object.keys(updates)
         setSaving((s) => keys.reduce((acc, key) => ({ ...acc, [key]: true }), s))
         try {
@@ -291,7 +208,7 @@ export function SettingsPanel() {
       settingsWrites.current = write.catch(() => {})
       return write
     },
-    [applySettings],
+    [applySettings, workflowVersion],
   )
 
   const updateSetting = useCallback(
@@ -312,7 +229,6 @@ export function SettingsPanel() {
     const handleThemeChange = (event: Event) => {
       const detail = (event as CustomEvent<{ preference: ThemePreference; dark: boolean }>).detail
       setThemePreferenceState(detail.preference)
-      setDarkMode(detail.dark)
     }
     window.addEventListener("mpp:theme-change", handleThemeChange)
     return () => window.removeEventListener("mpp:theme-change", handleThemeChange)
@@ -333,7 +249,25 @@ export function SettingsPanel() {
     else container.scrollTop = top
   }, [activeGroupId, route])
 
-  // A search result opens its group; scroll once the group's sections are on the page.
+  // Only scroll to known sections, including links opened directly or after reload.
+  const requestedSection = route.params.section
+  const loaded = Boolean(settings)
+  useEffect(() => {
+    if (!loaded || !requestedSection || query) return
+    const group = GROUPS.find((entry) => entry.id === activeGroupId)
+    if (!group?.sections.some((entry) => entry.id === requestedSection)) return
+    const frame = requestAnimationFrame(() => jumpTo(requestedSection, "auto"))
+    return () => cancelAnimationFrame(frame)
+  }, [activeGroupId, requestedSection, jumpTo, loaded, query])
+
+  const openSection = (id: string) => {
+    if (route.page === "settings" && route.params.section !== id) {
+      navigate(buildHash("settings", { ...route.params, section: id }), { replace: true })
+    } else {
+      jumpTo(id)
+    }
+  }
+
   useEffect(() => {
     if (!pendingJump) return
     const target = pendingJump
@@ -383,6 +317,10 @@ export function SettingsPanel() {
     )
   }
 
+  if (!settings && !loadError) {
+    return <p role="status" className="p-6 text-sm text-muted-foreground">{online ? "正在加载设置…" : "连接后端后可查看设置。"}</p>
+  }
+
   if (!settings) {
     return (
       <div className="flex min-h-[320px] items-center justify-center px-4">
@@ -405,9 +343,10 @@ export function SettingsPanel() {
                   value={apiTokenInput}
                   onChange={(event) => setApiTokenInput(event.target.value)}
                   autoComplete="current-password"
-                  placeholder="输入服务器 API Token"
+                  placeholder="输入服务器 API Token…"
                 />
               </div>
+              <Button type="button" variant="outline" className="w-full" onClick={() => void loadSettings()}>重新加载</Button>
               <Button type="submit" className="w-full" disabled={authenticating}>
                 {authenticating ? "验证中..." : "进入设置"}
               </Button>
@@ -496,6 +435,8 @@ export function SettingsPanel() {
     uvrDetecting,
     uvrDetection,
   }
+  const youtubeKey = JSON.stringify([settings.youtube_cookies_browser, settings.youtube_cookies_file, settings.youtube_proxy, settings.network_proxy])
+  const youtubeStatus = youtubeCheck?.key === youtubeKey ? youtubeCheck.result : null
   const sourceProps = { settings, updateSetting, saving, saved }
   const providers = getProviders(settings)
   const embedding = getRuntimeModelBindings(settings).embedding
@@ -512,119 +453,82 @@ export function SettingsPanel() {
         return <MultiDeviceSettings {...sourceProps} mobile={onlyMobile} />
       case "appearance":
         return (
-          <Card>
-            <CardHeader className="pb-3">
-              <CardTitle className="text-base">外观</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  {darkMode
-                    ? <HugeiconsIcon icon={Moon02Icon} className="h-4 w-4" />
-                    : <HugeiconsIcon icon={Sun01Icon} className="h-4 w-4" />}
-                  <Label htmlFor="theme-preference">主题</Label>
-                </div>
-                <Select value={themePreference} onValueChange={updateTheme}>
-                  <SelectTrigger id="theme-preference" className="h-11 w-32 md:h-9">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="system">跟随系统</SelectItem>
-                    <SelectItem value="light">浅色</SelectItem>
-                    <SelectItem value="dark">深色</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            </CardContent>
-          </Card>
+          <>
+            <h3 className="mb-0 border-b pb-2.5 text-base font-semibold">外观与启动</h3>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b py-3">
+              <span id="theme-label" className="text-sm font-medium">主题</span>
+              <RadioGroup value={themePreference} onValueChange={updateTheme} aria-labelledby="theme-label"
+                className="flex w-fit gap-0 rounded-md border">
+                {([
+                  ["system", "跟随系统", ComputerIcon],
+                  ["light", "浅色", Sun01Icon],
+                  ["dark", "深色", Moon02Icon],
+                ] as const).map(([value, label, icon]) => (
+                  <Label key={value}
+                    className="relative flex min-h-10 cursor-pointer items-center justify-center gap-2 border-l px-2.5 text-sm first:rounded-l-md first:border-l-0 last:rounded-r-md hover:bg-muted has-[:focus-visible]:z-10 has-[:focus-visible]:ring-2 has-[[data-state=checked]]:bg-primary/10 has-[[data-state=checked]]:text-primary has-[[data-state=checked]]:ring-1 has-[[data-state=checked]]:ring-primary/50 md:min-h-8 md:min-w-24 md:px-4">
+                    <RadioGroupItem value={value} className="sr-only" />
+                    <HugeiconsIcon icon={icon} className="size-4" />
+                    {label}
+                  </Label>
+                ))}
+              </RadioGroup>
+            </div>
+          </>
         )
       case "startup":
         return (
-          <Card>
-            <CardHeader className="pb-3">
-              <CardTitle className="text-base">启动页面</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <RadioGroup
-                value={prefs.startupPage}
-                onValueChange={(v) => updatePrefs({ startupPage: v as "files" | "last" })}
-                className="flex gap-4"
-              >
-                <div className="flex items-center gap-2">
-                  <RadioGroupItem value="files" id="startup-files" />
-                  <Label htmlFor="startup-files">文件列表</Label>
-                </div>
-                <div className="flex items-center gap-2">
-                  <RadioGroupItem value="last" id="startup-last" />
-                  <Label htmlFor="startup-last">上次打开的归档</Label>
-                </div>
-              </RadioGroup>
-            </CardContent>
-          </Card>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b py-3">
+            <Label htmlFor="startup-page">启动页面</Label>
+            <Select value={prefs.startupPage} onValueChange={(value) => updatePrefs({ startupPage: value as "files" | "last" })}>
+              <SelectTrigger id="startup-page" className="h-10 w-48 md:h-8 md:w-64"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="files">文件列表</SelectItem>
+                <SelectItem value="last">上次打开的归档</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
         )
       case "playback":
         return (
-          <Card>
-            <CardHeader className="pb-3">
-              <CardTitle className="text-base">播放</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="flex items-center justify-between">
-                <div>
-                  <Label>循环播放</Label>
-                  <p className="mt-0.5 text-xs text-muted-foreground">详情页视频和音频播放器默认循环。</p>
-                </div>
-                <Switch
-                  checked={Boolean(prefs.videoLoop)}
-                  onCheckedChange={(v) => updatePrefs({ videoLoop: v })}
-                />
+          <>
+            <h3 className="mt-7 border-b pb-2.5 text-base font-semibold">播放与通知</h3>
+            <div className="flex items-center justify-between gap-4 border-b py-3.5">
+              <div>
+                <Label htmlFor="video-loop">循环播放</Label>
+                <p className="mt-1 text-[13px] text-muted-foreground">在详情页自动循环播放音视频。</p>
               </div>
-            </CardContent>
-          </Card>
+              <Switch id="video-loop" checked={Boolean(prefs.videoLoop)} onCheckedChange={(value) => updatePrefs({ videoLoop: value })} />
+            </div>
+          </>
         )
       case "intake":
         return (
-          <Card>
-            <CardHeader className="pb-3">
-              <CardTitle className="text-base">新建处理</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="flex items-center justify-between gap-4">
-                <div>
-                  <Label htmlFor="clipboard-detect">识别剪贴板里的链接</Label>
-                  <p className="mt-0.5 text-xs text-muted-foreground">
-                    切回 MPP 时，如果剪贴板里有还没处理过的新链接，提示一键新建，同一个链接只提示一次。浏览器会先询问一次剪贴板权限。
-                    在文件库里直接 Ctrl+V 粘贴链接、把音视频拖进窗口也能新建；桌面版还可以按 Ctrl+N。
-                  </p>
-                </div>
-                <Switch
-                  id="clipboard-detect"
-                  checked={prefs.clipboardDetect !== false}
-                  onCheckedChange={(v) => updatePrefs({ clipboardDetect: v })}
-                />
+          <>
+            <div className="flex items-center justify-between gap-4 border-b py-3.5">
+              <div>
+                <Label htmlFor="clipboard-detect">识别剪贴板里的链接</Label>
+                <p className="mt-1 text-[13px] text-muted-foreground">切回 MPP 时，提示处理新链接。浏览器会请求剪贴板权限。</p>
               </div>
-              <div className="mt-4 flex items-center justify-between gap-4 border-t pt-4">
-                <div>
-                  <Label htmlFor="task-notifications">完成或失败时通知</Label>
-                  <p className="mt-0.5 text-xs text-muted-foreground">
-                    在 MPP 里弹出提示，点「打开」看结果；MPP 不在前台时发系统通知。
-                    {notificationPermission === "denied" && " 系统通知已被浏览器禁止，需要在浏览器的网站设置里允许。"}
-                  </p>
-                </div>
-                <Switch
-                  id="task-notifications"
-                  checked={prefs.taskNotifications !== false}
-                  onCheckedChange={(v) => {
-                    updatePrefs({ taskNotifications: v })
-                    // Browsers ask once, and only in response to a click.
-                    if (v && notificationPermission === "default") {
-                      void Notification.requestPermission().then(setNotificationPermission)
-                    }
-                  }}
-                />
+              <Switch id="clipboard-detect" checked={prefs.clipboardDetect !== false}
+                onCheckedChange={(value) => updatePrefs({ clipboardDetect: value })} />
+            </div>
+            <div className="flex items-center justify-between gap-4 border-b py-3.5">
+              <div>
+                <Label htmlFor="task-notifications">完成或失败时通知</Label>
+                <p className="mt-1 text-[13px] text-muted-foreground">
+                  {notificationPermission === "denied" ? "仅在 MPP 内提示。可在浏览器的网站设置中允许系统通知。"
+                    : notificationPermission === "unsupported" ? "在 MPP 内提示任务结果。" : "在后台处理时发送系统通知。"}
+                </p>
               </div>
-            </CardContent>
-          </Card>
+              <Switch id="task-notifications" checked={prefs.taskNotifications !== false}
+                onCheckedChange={(value) => {
+                  updatePrefs({ taskNotifications: value })
+                  if (value && notificationPermission === "default") {
+                    void Notification.requestPermission().then(setNotificationPermission)
+                  }
+                }} />
+            </div>
+          </>
         )
       case "workflow":
         return <Card>
@@ -633,8 +537,13 @@ export function SettingsPanel() {
             <p className="text-sm text-muted-foreground">仅影响之后提交的任务。已排队的任务保留提交时的流程。</p>
           </CardHeader>
           <CardContent>
-            <WorkflowControls value={workflowDefaults(settings)} disabled={saving.pipeline_workflow}
+            <WorkflowControls value={workflowDefaults(settings)} mode={subtitleMode(settings)} version={workflowVersion}
+              disabled={saving.pipeline_workflow || saving.force_asr || saving.subtitle_text_only}
+              onModeChange={(mode) => { void updateSettings(() => ({
+                force_asr: mode === "asr", ...(workflowVersion === 1 ? {} : { subtitle_text_only: mode === "text" }),
+              })) }}
               onChange={(value) => { void updateSetting("pipeline_workflow", value) }} />
+            {saveErrors.force_asr && <p role="alert" className="mt-2 text-sm text-destructive">{saveErrors.force_asr}</p>}
             {saveErrors.pipeline_workflow && <p role="alert" className="mt-2 text-sm text-destructive">{saveErrors.pipeline_workflow}</p>}
           </CardContent>
         </Card>
@@ -645,7 +554,7 @@ export function SettingsPanel() {
       case "asr":
         return <LocalModelSection id="sherpa-asr" {...localModelProps} />
       case "models":
-        return <PurposeModelBindings settings={settings} updateSetting={updateSetting} />
+        return <PurposeModelBindings settings={settings} updateSetting={updateSetting} updateSettings={updateSettings} />
       case "local-llm":
         return <LocalModelSection id="local-llm" {...localModelProps} />
       case "inference":
@@ -753,7 +662,8 @@ export function SettingsPanel() {
       case "bilibili":
         return <BilibiliCard {...sourceProps} onAuthChange={setBiliStatus} />
       case "youtube":
-        return <YoutubeCard {...sourceProps} />
+        return <YoutubeCard {...sourceProps} updateSettings={updateSettings} result={youtubeStatus}
+          setResult={(result) => setYoutubeCheck({ key: youtubeKey, result })} />
       case "twitter":
         return <TwitterCard {...sourceProps} onStatusChange={setTwitterStatus} />
       case "xiaoyuzhou":
@@ -1047,6 +957,7 @@ export function SettingsPanel() {
   const phoneList = narrow && !isGroupId(route.params.group) && !needle
 
   const selectGroup = (id: GroupId) => {
+    setQuery("")
     if (activeGroup.id !== id) setFlashSection(null)
     navigate(buildHash("settings", { group: narrow || id !== "general" ? id : null }), { replace: !narrow || isGroupId(route.params.group) })
   }
@@ -1062,18 +973,24 @@ export function SettingsPanel() {
     provider.id,
     ...getProviderModels(provider).flatMap((model) => [model.display_name, model.model_id]),
   ]).join(" ")
+  const terms = needle.split(/\s+/)
   const results = needle
     ? groups.flatMap((group) => group.sections
-      .filter((section) => [
-        group.label, section.title, section.keywords, section.id === "providers" ? providerNames : "",
-      ].join(" ").toLowerCase().includes(needle))
+      .filter((section) => {
+        const text = [group.label, section.title, section.keywords, section.id === "providers" ? providerNames : ""].join(" ").toLowerCase()
+        return terms.every((term) => text.includes(term))
+      })
       .map((section) => ({ group, section })))
     : []
 
   const openResult = (groupId: GroupId, sectionId: string) => {
     setQuery("")
-    if (groupId !== activeGroup.id || (narrow && !isGroupId(route.params.group))) selectGroup(groupId)
-    if (groupId !== "providers") setPendingJump(sectionId)
+    if (groupId === "providers") {
+      selectGroup(groupId)
+      return
+    }
+    navigate(buildHash("settings", { group: groupId, section: sectionId }), { replace: !narrow || isGroupId(route.params.group) })
+    setPendingJump(sectionId)
   }
 
   const releaseAnchor = () => {
@@ -1105,9 +1022,10 @@ export function SettingsPanel() {
           if (event.key === "Escape") setQuery("")
           if (event.key === "Enter" && results[0]) openResult(results[0].group.id, results[0].section.id)
         }}
-        placeholder="搜索设置"
+        placeholder="搜索设置…"
+        autoComplete="off"
         aria-label="搜索设置"
-        className="h-9 pl-8 text-sm sm:h-8"
+        className="h-10 pl-8 text-sm md:h-8"
       />
     </div>
   )
@@ -1115,7 +1033,7 @@ export function SettingsPanel() {
   return (
     <SettingsSaveErrors.Provider value={saveErrors}>
     <div className="h-full min-h-0 w-full">
-      <div className="flex h-full min-h-0 flex-col gap-1 md:gap-3 lg:flex-row lg:gap-5">
+      <div className="flex h-full min-h-0 flex-col gap-2 md:gap-3 lg:flex-row lg:gap-8">
         {narrow ? (
           <div className={phoneList ? "min-h-0 overflow-y-auto" : "shrink-0"}>
             <div className="flex items-center gap-2">
@@ -1136,11 +1054,12 @@ export function SettingsPanel() {
                       onClick={() => selectGroup(group.id)}
                       className="flex min-h-14 w-full items-center gap-3 px-3 py-2.5 text-left hover:bg-muted"
                     >
+                      <HugeiconsIcon icon={groupIcons[group.id]} className="size-5 shrink-0 text-muted-foreground" />
                       <span className="min-w-0 flex-1">
                         <span className="block text-sm font-medium">{group.label}</span>
                         <span className="block truncate text-xs text-muted-foreground">{group.description}</span>
                       </span>
-                      {group.id === "sources" && <SourceStatusDot settings={settings} bilibili={biliStatus} twitter={twitterStatus} xiaohongshu={xiaohongshuStatus} />}
+                      {group.id === "sources" && <SourceStatusDot settings={settings} youtube={youtubeStatus} bilibili={biliStatus} twitter={twitterStatus} xiaohongshu={xiaohongshuStatus} />}
                       <HugeiconsIcon icon={ArrowRight01Icon} className="size-4 shrink-0 text-muted-foreground" />
                     </button>
                   </li>
@@ -1171,9 +1090,10 @@ export function SettingsPanel() {
 
         <nav
           aria-label="设置分组"
-          className="hidden w-full shrink-0 rounded-lg border bg-card p-1 lg:sticky lg:top-5 lg:block lg:h-fit lg:w-[220px] lg:space-y-1 lg:p-2"
+          className="hidden min-h-0 w-[224px] shrink-0 overflow-y-auto border-r py-6 pr-3 lg:block"
         >
-          <div className="pb-1">{searchBox("settings-search")}</div>
+          <h1 className="mb-4 px-2 text-lg font-semibold">设置</h1>
+          <div className="mb-4 px-1">{searchBox("settings-search")}</div>
           {groups.map((group) => {
             const isActive = activeGroup.id === group.id
             return (
@@ -1183,22 +1103,23 @@ export function SettingsPanel() {
                 onClick={() => selectGroup(group.id)}
                 aria-current={isActive ? "page" : undefined}
                 className={[
-                  "inline-flex min-w-max items-center gap-2 rounded-md px-3 py-2 text-left text-sm transition-colors lg:flex lg:w-full",
+                  "flex min-h-10 w-full items-center gap-3 rounded-md px-3 text-left text-sm transition-colors",
                   isActive
                     ? "bg-primary/10 text-primary font-medium"
-                    : "text-muted-foreground hover:text-foreground hover:bg-accent/50",
+                    : "text-foreground hover:bg-muted",
                 ].join(" ")}
               >
+                <HugeiconsIcon icon={groupIcons[group.id]} className="size-[18px] shrink-0" />
                 <span className="truncate flex-1">{group.label}</span>
-                {group.id === "sources" && <SourceStatusDot settings={settings} bilibili={biliStatus} twitter={twitterStatus} xiaohongshu={xiaohongshuStatus} />}
+                {group.id === "sources" && <SourceStatusDot settings={settings} youtube={youtubeStatus} bilibili={biliStatus} twitter={twitterStatus} xiaohongshu={xiaohongshuStatus} />}
               </button>
             )
           })}
         </nav>
 
-        <div key={activeGroupId} hidden={phoneList} className="min-h-0 min-w-0 flex-1 overflow-hidden [&_[data-slot=card]]:rounded-none [&_[data-slot=card]]:bg-transparent [&_[data-slot=card]]:py-0 [&_[data-slot=card]]:ring-0 [&_[data-slot=card]]:border-b [&_[data-slot=card]]:border-border/70 [&_[data-slot=card]]:pb-4 [&_[data-slot=card-header]]:px-0 [&_[data-slot=card-header]]:pb-1.5 [&_[data-slot=card-content]]:px-0">
+        <div key={activeGroupId} hidden={phoneList} className="min-h-0 min-w-0 flex-1 overflow-hidden lg:pt-6 [&_[data-slot=card]]:rounded-none [&_[data-slot=card]]:bg-transparent [&_[data-slot=card]]:py-0 [&_[data-slot=card]]:ring-0 [&_[data-slot=card]]:border-b [&_[data-slot=card]]:border-border/70 [&_[data-slot=card]]:pb-4 [&_[data-slot=card-header]]:px-0 [&_[data-slot=card-header]]:pb-1.5 [&_[data-slot=card-content]]:px-0">
           {needle ? (
-            <div className="h-full min-h-0 mx-auto w-full max-w-[55rem] overflow-y-auto pr-1">
+            <div className="h-full min-h-0 w-full overflow-y-auto px-1">
               <h2 className="text-lg font-semibold">搜索设置</h2>
               <p className="mt-0.5 text-sm text-muted-foreground">
                 {results.length ? `「${query.trim()}」出现在 ${results.length} 处` : `没有和「${query.trim()}」有关的设置`}
@@ -1227,12 +1148,20 @@ export function SettingsPanel() {
           ) : activeGroup.id === "providers" ? (
             <div className="flex h-full min-h-0 flex-col gap-2 overflow-hidden">
               <header className="shrink-0">
-                <h2 className="text-base font-semibold">{activeGroup.label}</h2>
+                <h2 className="text-lg font-semibold md:text-2xl">{activeGroup.label}</h2>
                 <p className="text-sm text-muted-foreground">{activeGroup.description}</p>
               </header>
               <RegistrySettings
                 key={route.params.provider}
                 preferredProviderId={route.params.provider}
+                onModelsSynced={(provider) => {
+                  const current = latestSettings.current
+                  if (!current) return
+                  applySettings({
+                    ...current,
+                    providers: current.providers?.map((item) => item.id === provider.id ? provider : item),
+                  })
+                }}
                 settings={settings}
                 visibleLlmProvider={visibleLlmProvider}
                 updateSetting={updateSetting}
@@ -1252,23 +1181,23 @@ export function SettingsPanel() {
                 if (event.target instanceof HTMLElement && event.target.closest("input, textarea, select, [role=combobox]")) return
                 if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) releaseAnchor()
               }}
-              className="mx-auto h-full min-h-0 w-full max-w-[55rem] overflow-y-auto px-1"
+              className="h-full min-h-0 w-full overflow-y-auto px-1 pb-5 md:pr-4"
             >
               <div ref={stickyRef} className="sticky top-0 z-10 bg-background pb-1 md:pb-2">
-                <h2 className="text-base font-semibold leading-5 md:leading-6">{activeGroup.label}</h2>
-                {sections.length > 1 && (
-                  <nav ref={anchorNav} aria-label={`${activeGroup.label}的分区`} className="mt-0.5 flex flex-nowrap gap-1 overflow-x-auto overscroll-x-contain [scrollbar-width:none]">
+                <h2 className="text-lg font-semibold leading-6 md:text-2xl md:leading-8">{activeGroup.label}</h2>
+                {sections.length > 1 && activeGroup.id !== "general" && (
+                  <nav ref={anchorNav} aria-label={`${activeGroup.label}的分区`} className="mt-2 flex flex-nowrap gap-1 overflow-x-auto overscroll-x-contain border-b [scrollbar-width:none]">
                     {sections.map((section) => (
                       <button
                         key={section.id}
                         type="button"
-                        onClick={() => jumpTo(section.id)}
+                        onClick={() => openSection(section.id)}
                         aria-current={(activeSection ?? sections[0].id) === section.id ? "location" : undefined}
                         className={[
-                          "min-h-9 shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-xs transition-colors md:min-h-7",
+                          "min-h-10 shrink-0 whitespace-nowrap border-b-2 px-2.5 py-1 text-[13px] transition-colors md:min-h-9",
                           (activeSection ?? sections[0].id) === section.id
-                            ? "bg-primary/10 font-medium text-primary"
-                            : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                            ? "border-primary font-medium text-primary"
+                            : "border-transparent text-muted-foreground hover:text-foreground",
                         ].join(" ")}
                       >
                         {section.title}
@@ -1277,8 +1206,8 @@ export function SettingsPanel() {
                   </nav>
                 )}
               </div>
-              <div className="space-y-4 pb-8">
-                <div className="space-y-1 pb-1">
+              <div className={activeGroup.id === "general" ? "pb-8" : "space-y-4 pb-8"}>
+                <div className={activeGroup.id === "general" ? "pb-7" : "space-y-1 pb-1"}>
                   <p className="text-sm text-muted-foreground">{activeGroup.description}</p>
                   {sections.some(readOnly) && (
                     <p className="text-xs text-muted-foreground">
@@ -1295,6 +1224,7 @@ export function SettingsPanel() {
                 {activeGroup.id === "sources" && (
                   <SourceOverview
                     settings={settings}
+                    youtube={youtubeStatus}
                     bilibili={biliStatus}
                     twitter={twitterStatus}
                     xiaohongshu={xiaohongshuStatus}

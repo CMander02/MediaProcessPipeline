@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 async def test_fast_path_routes_filtered_source_to_outputs_and_keeps_analysis_source(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from app.core.pipeline_steps import subtitle_fast_path as fast
+    from app.core.pipeline_steps import postprocess, subtitle_fast_path as fast
     from app.models import ChapterInfo, MediaMetadata, Task, TaskStatus, TaskType
     from app.services import analysis
     from app.services.analysis import source_context, summary_source, text_locale
@@ -62,10 +62,12 @@ async def test_fast_path_routes_filtered_source_to_outputs_and_keeps_analysis_so
     monkeypatch.setattr(
         fast, "_prepare_source_context", AsyncMock(return_value=source_context_value)
     )
-    monkeypatch.setattr(fast, "review_transcript_speakers", AsyncMock())
-    monkeypatch.setattr(fast, "identify_transcript_speakers", AsyncMock())
+    monkeypatch.setattr(postprocess, "review_transcript_speakers", AsyncMock())
+    monkeypatch.setattr(postprocess, "identify_transcript_speakers", AsyncMock())
     monkeypatch.setattr(fast, "_update_step", AsyncMock())
+    monkeypatch.setattr(postprocess, "_update_step", AsyncMock())
     monkeypatch.setattr(fast, "_raise_if_cancelled", AsyncMock())
+    monkeypatch.setattr(postprocess, "_raise_if_cancelled", AsyncMock())
     monkeypatch.setattr(
         fast,
         "get_runtime_settings",
@@ -78,9 +80,10 @@ async def test_fast_path_routes_filtered_source_to_outputs_and_keeps_analysis_so
         return path
 
     monkeypatch.setattr(fast, "_write_text_artifact", write_artifact)
-    monkeypatch.setattr(fast, "_write_summary_files", AsyncMock())
-    monkeypatch.setattr(fast, "_write_mindmap_files", AsyncMock())
-    monkeypatch.setattr(fast, "_write_detail_file", AsyncMock())
+    monkeypatch.setattr(postprocess, "_write_text_artifact", write_artifact)
+    monkeypatch.setattr(postprocess, "_write_summary_files", AsyncMock())
+    monkeypatch.setattr(postprocess, "_write_mindmap_files", AsyncMock())
+    monkeypatch.setattr(postprocess, "_write_detail_file", AsyncMock())
 
     monkeypatch.setattr(
         subtitle_processor,

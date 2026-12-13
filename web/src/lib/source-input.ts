@@ -21,7 +21,7 @@ export interface SourceEntry {
 const URL_RE = /https?:\/\/[^\s<>"'`，。、；！？（）【】《》「」]+/gi
 const BV_RE = /\bBV[0-9A-Za-z]{10}\b/
 const WINDOWS_PATH_RE = /^(?:[A-Za-z]:[\\/]|\\\\[^\\]+\\)/
-const MEDIA_EXT_RE = /\.(?:mp4|mkv|avi|webm|mov|flv|wmv|m4v|ts|mts|mp3|wav|flac|m4a|aac|ogg|opus|wma|amr)$/i
+const MEDIA_EXT_RE = /\.(?:mp4|mkv|avi|webm|mov|flv|wmv|m4v|ts|mts|mp3|wav|flac|m4a|aac|ogg|opus|wma|amr|srt|vtt)$/i
 
 function trimUrl(value: string): string {
   // Sentence punctuation right after a link is almost never part of it.
@@ -66,6 +66,10 @@ export function sourceKey(value: string): string {
 
 export function looksLikeBilibiliVideo(value: string): boolean {
   return /(?:bilibili\.com\/video\/|b23\.tv\/|\bBV[0-9A-Za-z]{10}\b)/i.test(value)
+}
+
+export function isSubtitleFileName(name: string): boolean {
+  return /\.(srt|vtt)$/i.test(name)
 }
 
 export function isMediaFileName(name: string): boolean {

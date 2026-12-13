@@ -1,8 +1,10 @@
 """Ytdlp options for media ingestion."""
 
 import logging
+import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from app.core.logging_setup import log_event
 from app.core.network import runtime_proxy_url as shared_runtime_proxy_url
@@ -59,28 +61,35 @@ def raise_youtube_access_error(error: BaseException, url: str) -> None:
         ) from error
 
 
+def _safe_log_message(message: str) -> str:
+    # yt-dlp can include a signed media URL, proxy password or HTTP headers.
+    message = re.sub(r"(?i)\bhttps?://\S+", "[URL]", message)
+    return re.sub(r"(?im)\b(?:cookie|authorization|proxy-authorization):[^\r\n]*", "[header]", message)
+
+
 class _YtdlpLogger:
     """Route yt-dlp output through app logging instead of raw stderr."""
 
     def __init__(self) -> None:
         self.messages: list[str] = []
 
+    def _record(self, level: int, msg: str) -> None:
+        message = _safe_log_message(msg)
+        self.messages.append(message)
+        log_event(logger, level, f"ytdlp.{logging.getLevelName(level).lower()}", message=message)
+
     def debug(self, msg: str) -> None:
         if msg.startswith("[debug] "):
-            self.messages.append(msg)
-            log_event(logger, logging.DEBUG, "ytdlp.debug", message=msg)
+            self._record(logging.DEBUG, msg)
 
     def info(self, msg: str) -> None:
-        self.messages.append(msg)
-        log_event(logger, logging.INFO, "ytdlp.info", message=msg)
+        self._record(logging.INFO, msg)
 
     def warning(self, msg: str) -> None:
-        self.messages.append(msg)
-        log_event(logger, logging.WARNING, "ytdlp.warning", message=msg)
+        self._record(logging.WARNING, msg)
 
     def error(self, msg: str) -> None:
-        self.messages.append(msg)
-        log_event(logger, logging.ERROR, "ytdlp.error", message=msg)
+        self._record(logging.ERROR, msg)
 
     def has_youtube_network_error(self, url: str | None = None) -> bool:
         return any(is_youtube_network_error(msg, url) for msg in self.messages)
@@ -166,27 +175,28 @@ def _youtube_network_error(url: str, error: BaseException) -> YoutubeNetworkErro
         "YouTube is unreachable or rate-limited after limited yt-dlp retries. "
         "Check Settings > YouTube > Proxy and cookies/browser auth, or configure youtube_proxy "
         "for the server network environment. "
-        f"Last error: {error}"
+        f"Last error: {_safe_log_message(str(error))}"
     )
 
 
-def ytdlp_auth_opts() -> dict[str, Any]:
-    """yt-dlp options for YouTube (and other sites) auth cookies.
-
-    YouTube increasingly blocks unauthenticated requests ("Sign in to confirm
-    you're not a bot"). Users can either point to an exported cookies.txt or
-    name a browser for yt-dlp to read cookies from directly.
-    """
+def ytdlp_auth_opts(url: str) -> dict[str, Any]:
+    """Only load a configured YouTube session for a direct YouTube source."""
+    parsed = urlsplit(url)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme not in {"http", "https"} or not (
+        host in {"youtube.com", "youtu.be"} or host.endswith((".youtube.com", ".youtu.be"))
+    ):
+        return {}
     rt = get_runtime_settings()
     opts: dict[str, Any] = {}
     cookie_file = (rt.youtube_cookies_file or "").strip()
     cookie_browser = (rt.youtube_cookies_browser or "").strip().lower()
     if cookie_file:
         p = Path(cookie_file)
-        if p.exists():
+        if p.is_file():
             opts["cookiefile"] = str(p)
         else:
-            log_event(logger, logging.WARNING, "youtube.cookies.missing", path=cookie_file)
+            log_event(logger, logging.WARNING, "youtube.cookies.missing")
     elif cookie_browser:
         # yt-dlp expects a tuple (browser, profile, keyring, container)
         opts["cookiesfrombrowser"] = (cookie_browser,)

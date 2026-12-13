@@ -462,28 +462,71 @@ def _codex_current_model() -> str:
     return str(data.get("model") or "").strip()
 
 
-def _codex_cached_models() -> list[str]:
-    """Read the CLI's public model catalog without accessing OAuth credentials.
-
-    Codex refreshes this cache itself. A missing or invalid cache must not
-    prevent use of the configured default model.
-    """
-    codex_home = Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex"))
-    try:
-        data = json.loads((codex_home / "models_cache.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+def _codex_model_rows(payload: Any) -> list[dict[str, Any]]:
+    """Only expose public, selectable model metadata, never the raw CLI response."""
+    models = payload.get("models") if isinstance(payload, dict) else None
+    if not isinstance(models, list):
         return []
-    if not isinstance(data, dict) or not isinstance(data.get("models"), list):
-        return []
-
-    models = []
-    for item in data["models"]:
+    rows = {}
+    for item in models:
         if not isinstance(item, dict) or item.get("visibility", "list") != "list":
             continue
         slug = item.get("slug")
-        if isinstance(slug, str) and slug.strip() and slug.strip() != "default":
-            models.append(slug.strip())
-    return list(dict.fromkeys(models))
+        if not isinstance(slug, str) or not slug.strip() or slug.strip() == "default":
+            continue
+        name = slug.strip()
+        levels = item.get("supported_reasoning_levels")
+        efforts = [
+            row["effort"] for row in levels
+            if isinstance(row, dict) and isinstance(row.get("effort"), str)
+            and re.fullmatch(r"[a-z]{1,20}", row["effort"])
+        ] if isinstance(levels, list) else []
+        rows.setdefault(name, {
+            "id": name, "display_name": str(item.get("display_name") or name),
+            "model_type": "llm", "cli_model_name": name,
+            "reasoning_levels": list(dict.fromkeys(efforts)),
+        })
+    return list(rows.values())
+
+
+def _codex_cached_rows() -> list[dict[str, Any]]:
+    codex_home = Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex"))
+    try:
+        return _codex_model_rows(json.loads((codex_home / "models_cache.json").read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return []
+
+
+def _codex_cached_models() -> list[str]:
+    return [row["id"] for row in _codex_cached_rows()]
+
+
+async def refresh_codex_models(*, cli_path: str = "") -> dict[str, Any]:
+    """A user-requested catalog refresh. A status check alone never starts a refresh."""
+    status = await coding_plan_status(CODEX_PROVIDER_TYPE, cli_path=cli_path)
+    if not status["installed"] or not status["authenticated"]:
+        raise CodingPlanCLIError(str(status["message"]))
+    rows = []
+    try:
+        code, stdout, _ = await _run_cli(
+            [status["executable"], "debug", "models"],
+            cwd=Path(tempfile.gettempdir()), timeout_sec=20,
+        )
+        if code == 0:
+            rows = _codex_model_rows(json.loads(stdout))
+    except (CodingPlanCLIError, TimeoutError, ValueError):
+        pass
+    source = "codex_cli"
+    if not rows:
+        # Older CLIs lack debug models. Their on-disk model list is still useful.
+        rows = _codex_cached_rows()
+        source = "codex_cache"
+    if not rows:
+        raise CodingPlanCLIError("未能读取 Codex 模型列表。请更新 Codex CLI 或手动添加模型，现有选择已保留。")
+    # Keep the floating alias and explicit pins distinct, even if they currently
+    # resolve to the same model. The adapter resolves 'default' at call time.
+    default = {"id": "default", "display_name": "跟随 Codex 默认模型", "model_type": "llm"}
+    return {"data": [default, *rows], "catalog_source": source}
 
 
 def _agy_current_model() -> str:

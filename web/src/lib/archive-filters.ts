@@ -1,4 +1,4 @@
-export type MediaFilter = "all" | "video" | "audio" | "image"
+export type MediaFilter = "all" | "video" | "audio" | "image" | "text"
 
 export type ArchiveSort = "processed_desc" | "created_desc" | "created_asc" | "published_desc" | "title_asc"
 
@@ -53,6 +53,7 @@ export const MEDIA_FILTER_OPTIONS: MediaFilterOption[] = [
   { value: "video", label: "视频" },
   { value: "audio", label: "音频" },
   { value: "image", label: "图文" },
+  { value: "text", label: "纯文本" },
 ]
 
 export const SOURCE_FILTER_OPTIONS: SourceFilterOption[] = [

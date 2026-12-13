@@ -11,6 +11,7 @@ from app.core.configuration.constants import (
     _CONNECTION_FIELD_FLAT_KEYS,
     _FLAT_CONNECTION_FIELDS,
     _MODEL_FIELD_SPECS,
+    _PROVIDER_FLAT_KEYS,
 )
 from app.core.configuration.profiles import _str_value
 from app.core.configuration.registry import (
@@ -125,6 +126,10 @@ def _normalize_settings_document_state(
     *,
     sync_flat_keys: set[str] | None = None,
 ) -> None:
+    data.setdefault("siliconflow_api_base", "https://api.siliconflow.cn/v1")
+    data.setdefault("siliconflow_asr_model", "FunAudioLLM/SenseVoiceSmall")
+    data.setdefault("groq_api_base", "https://api.groq.com/openai/v1")
+    data.setdefault("groq_asr_model", "whisper-large-v3-turbo")
     legacy_asr_provider = _str_value(data.get("asr_provider")).strip().lower()
     if legacy_asr_provider in {"qwen3", "qwen3_gguf"}:
         data["asr_provider"] = "sherpa_onnx"
@@ -189,13 +194,24 @@ def _normalize_settings_document_state(
 
     _ensure_providers(data)
 
+    # Keep credentials and endpoints in sync when editing a flat setting or via CLI.
+    if sync_flat_keys and "providers" not in sync_flat_keys:
+        for provider in data["providers"]:
+            fields = _PROVIDER_FLAT_KEYS.get(provider["id"], {})
+            for field in ("api_key", "api_base"):
+                key = fields.get(field)
+                if key in sync_flat_keys:
+                    provider[field] = data[key]
+
     if sync_flat_keys and "providers" in sync_flat_keys:
         _sync_provider_flat_fields(data)
         _sync_service_connections_from_flat(data, set(_FLAT_CONNECTION_FIELDS))
 
-    _normalize_runtime_model_bindings(data)
+    _normalize_runtime_model_bindings(
+        data, repair_legacy=not (sync_flat_keys and "runtime_model_bindings" in sync_flat_keys),
+    )
     if sync_flat_keys and "runtime_model_bindings" not in sync_flat_keys:
-        asr_binding_keys = {"asr_provider", "llama_asr_model_path", "sherpa_model_id", "siliconflow_asr_model"}
+        asr_binding_keys = {"asr_provider", "llama_asr_model_path", "sherpa_model_id", "siliconflow_asr_model", "groq_asr_model"}
         if sync_flat_keys & asr_binding_keys:
             provider_id = _canonical_provider_id(data.get("asr_provider"))
             model_id = (
@@ -203,7 +219,7 @@ def _normalize_settings_document_state(
                 if provider_id == "llama_cpp"
                 else data.get("sherpa_model_id")
                 if provider_id == "sherpa_onnx"
-                else data.get("siliconflow_asr_model")
+                else data.get(f"{provider_id}_asr_model")
             )
             data["runtime_model_bindings"]["asr"] = _binding_record(
                 provider_id,

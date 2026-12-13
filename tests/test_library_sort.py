@@ -52,6 +52,12 @@ def test_mixed_processing_order_is_applied_before_pagination(api):
     assert seen == expected  # Neither the folder kind nor processing status gets priority.
     assert root_page(client, page=999, page_size=2)['page'] == 3
     assert root_page(client, search='Folder 9')['entries'] == [{'kind': 'folder', 'id': first}]
+    assert root_page(client, search='  member 9  ')['entries'] == [{'kind': 'folder', 'id': first}]
+    result = root_page(client, status='processing')
+    assert result['entries'] == [{'kind': 'archive', 'id': e_id}]
+    assert result['facets']['status']['completed'] == 4
+    assert root_page(client, status='failed')['total'] == 0
+    assert root_page(client, search='Folder 9', status='failed')['entries'] == []
     assert sync.list_page(sort='created_desc')['archives'][0]['archive_id'] == e_id  # Existing explicit order keeps its behavior.
 
 

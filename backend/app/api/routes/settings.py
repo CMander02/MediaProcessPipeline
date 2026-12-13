@@ -5,7 +5,7 @@ import json
 import re
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 from pydantic import ValidationError
 
 from app.core.network import httpx_client_kwargs, urllib_urlopen
@@ -33,6 +33,7 @@ _SECRET_FIELDS = {
     "hf_token",
     "hf_proxy",
     "siliconflow_api_key",
+    "groq_api_key",
     "bilibili_sessdata",
     "bilibili_bili_jct",
     "bilibili_dede_user_id",
@@ -342,8 +343,8 @@ def _restore_provider_secrets(
 def _provider_flat_secret_key(provider_id: str) -> str:
     if provider_id == "deepseek":
         return "deepseek_api_key"
-    if provider_id == "siliconflow":
-        return "siliconflow_api_key"
+    if provider_id in {"groq", "siliconflow"}:
+        return f"{provider_id}_api_key"
     if provider_id == "openai":
         return "openai_api_key"
     if provider_id == "anthropic":
@@ -430,6 +431,19 @@ def _ytdlp_info_payload(info: Any) -> dict[str, Any]:
         "source": info.source,
         "check_error": info.check_error,
     }
+
+
+@router.post("/youtube/check")
+async def test_youtube_connection(request: Request):
+    """Check this server's YouTube session, never the web client's browser."""
+    from app.core.security import is_local_request
+    from app.services.ingestion.youtube_captions import check_youtube_access
+
+    local = is_local_request(request)
+    if not local and not get_runtime_settings().api_token:
+        raise HTTPException(403, "远程检测需要先在服务器设置 API 令牌。")
+    result = await asyncio.to_thread(check_youtube_access)
+    return {**result, "remote": not local}
 
 
 @router.get("/ytdlp")
@@ -709,9 +723,12 @@ async def _fetch_provider_models_payload(provider: dict[str, Any]) -> Any:
         from app.services.analysis.coding_plan_cli import (
             CodingPlanCLIError,
             coding_plan_models,
+            refresh_codex_models,
         )
 
         try:
+            if provider_type == "codex_oauth":
+                return await refresh_codex_models(cli_path=str(provider.get("cli_path") or ""))
             models = await coding_plan_models(
                 provider_type,
                 cli_path=str(provider.get("cli_path") or ""),
@@ -818,10 +835,19 @@ async def sync_provider_models(provider_id: str):
         raise HTTPException(status_code=404, detail="Provider not found.")
 
     payload = await _fetch_provider_models_payload(provider)
+    # The CLI and remote services can take seconds to reply. Merge into the
+    # latest configuration so edits made meanwhile are not overwritten.
+    latest = get_runtime_settings().model_dump()
+    active = _settings_provider(latest, provider_id)
+    if not active or any(active.get(key) != provider.get(key) for key in ("provider_type", "api_base", "cli_path", "api_key")):
+        raise HTTPException(status_code=409, detail="服务商配置已变化，请重新更新模型列表。")
+    data, provider = latest, active
     fetched = [
         _provider_model_record(provider_id, model)
         for model in _provider_models_from_payload(payload)
     ]
+    if not fetched:
+        raise HTTPException(status_code=502, detail="服务商未返回模型，已保留现有列表。")
     existing_by_model_id = {
         str(model.get("model_id")): model
         for model in provider.get("models", [])
@@ -831,7 +857,13 @@ async def sync_provider_models(provider_id: str):
 
     provider_type = str(provider.get("provider_type") or "").strip().lower()
     oauth_provider = provider_type in {"codex_oauth", "agy_oauth", "kimi_oauth", "qoder_oauth"}
-    by_model_id = {} if oauth_provider else dict(existing_by_model_id)
+    codex = provider_type == "codex_oauth"
+    by_model_id = {} if oauth_provider and not codex else dict(existing_by_model_id)
+    levels = {}
+    if codex:
+        for row in payload.get("data", []):
+            if isinstance(row, dict) and isinstance(row.get("reasoning_levels"), list):
+                levels[row.get("id")] = row["reasoning_levels"]
     for model in fetched:
         existing = existing_by_model_id.get(model["model_id"])
         existing_type = str((existing or {}).get("model_type") or "").strip().lower()
@@ -865,9 +897,20 @@ async def sync_provider_models(provider_id: str):
             and model.get("cli_model_name") != (existing or {}).get("cli_model_name")
         ):
             by_model_id[model["model_id"]]["display_name"] = model["display_name"]
+        if codex:
+            record = by_model_id[model["model_id"]]
+            if model["model_id"] == "default":
+                record.pop("cli_model_name", None)
+                record["display_name"] = "跟随 Codex 默认模型"
+            if model["model_id"] in levels:
+                supported = levels[model["model_id"]]
+                record["reasoning_levels"] = supported
+                if "low" in supported and not existing:
+                    record["default_params"]["reasoning_effort"] = "low"
+                record["capabilities"] = list(dict.fromkeys([*record["capabilities"], "reasoning", "vision"]))
     provider["models"] = list(by_model_id.values())
     updates = {"providers": data.get("providers", [])}
-    if oauth_provider:
+    if oauth_provider and not codex:
         # Keep selections valid when the CLI catalog collapses an alias into default.
         aliases = {
             str(model.get("cli_model_name") or model["model_id"]): model["model_id"]
@@ -890,6 +933,9 @@ async def sync_provider_models(provider_id: str):
     return {
         "provider": updated_provider,
         "models": updated_provider.get("models", []) if isinstance(updated_provider, dict) else [],
+        "added": len(set(by_model_id) - existing_by_model_id.keys()),
+        "catalog_source": payload.get("catalog_source") if codex else None,
+        "retained": sorted(set(by_model_id) - {item["model_id"] for item in fetched}),
     }
 
 

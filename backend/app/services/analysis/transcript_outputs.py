@@ -3,6 +3,8 @@
 import json
 import logging
 import re
+import unicodedata
+from collections import Counter
 from typing import Any
 
 from app.core.logging_setup import log_event
@@ -524,9 +526,102 @@ def _polish_response_needs_punctuation(polished: list[dict], original: list[dict
     return punctuation_count < chinese_chars // 80
 
 
-def _valid_polished_segments(polished: list[dict], original: list[dict]) -> list[dict]:
-    """Return uniquely matched cues whose response retains a usable body."""
-    from collections import Counter
+_NEGATION = re.compile(
+    r"没有|沒有|没能|沒能|未能|尚未|无须|無須|不(?:是|要|能|会|會|可|该|該|用|对|對|到|支持|允许|允許|需要|应该|應該)"
+    r"|\b(?:no|not|never|without|cannot)\b|n['’]t\b",
+    re.IGNORECASE,
+)
+_NUMBER = re.compile(r"\d+(?:\.\d+)?%?")
+
+
+def _cue_words(text: str) -> str:
+    return re.sub(r"[\W_]", "", unicodedata.normalize("NFKC", text).casefold())
+
+
+def _content_drift(source: str, output: str, other_cues: set[str], *, punctuation_only: bool) -> bool:
+    """Reject specific evidence of lost facts, moved lines or newly repeated passages.
+
+    Timing and labels can be perfectly intact while the text is off by one cue.
+    Compare without punctuation so real repetitions and split words in the input survive.
+    """
+    before, after = _cue_words(source), _cue_words(output)
+    if bool(_NEGATION.search(source)) != bool(_NEGATION.search(output)):
+        return True
+    # Digit changes are risky. Allow punctuation around numbers and ASR stutters.
+    def numbers(text: str) -> set[str]:
+        normalized = unicodedata.normalize("NFKC", text)
+        return set(_NUMBER.findall(re.sub(r"(?<=\d),(?=\d{3}\b)", "", normalized)))
+
+    old_numbers, new_numbers = numbers(source), numbers(output)
+    if old_numbers - new_numbers or (
+        new_numbers - old_numbers and not re.search(r"[一二三四五六七八九十百千万亿零〇]", source)
+    ):
+        return True
+    if before == after:
+        return False
+    if punctuation_only or not after or (after in other_cues and after not in before):
+        return True
+    if len(after) > max(2 * len(before), len(before) + 6):
+        return True
+    if len(before) >= 3 and len(after) >= 3 and set(before).isdisjoint(after):
+        return True
+    if len(before) >= 12 and len(after) * 3 < len(before):
+        # Shortening a stutter is legitimate. A whole thought replaced with a
+        # short reply generally means the model moved it into another cue.
+        if before.count(after) < 2:
+            return True
+    if len(after) >= 16:
+        parts = Counter(after[i:i + 8] for i in range(len(after) - 7))
+        if any(n > 1 and after.count(part) > max(1, before.count(part)) for part, n in parts.items()):
+            return True
+    return False
+
+
+def _moved_text(bodies: dict[int, str], accepted: dict[int, dict]) -> set[int]:
+    """Reject both sides when the model pastes another cue's distinctive phrase."""
+    source = {index: _cue_words(body) for index, body in bodies.items()}
+    result = {index: _cue_words(_split_speaker_prefix(row["text"])[1]) for index, row in accepted.items()}
+
+    def phrases(text: str):
+        # A few English letters can be a common suffix. Match a longer phrase for those.
+        for start in range(len(text) - 7):
+            part = text[start:start + 8]
+            if part.isascii():
+                part = text[start:start + 16]
+                if len(part) < 16:
+                    continue
+            yield part
+
+    owners: dict[str, set[int]] = {}
+    for index, text in source.items():
+        for phrase in phrases(text):
+            owners.setdefault(phrase, set()).add(index)
+    moved: set[int] = set()
+    for index, text in result.items():
+        if text == source[index]:
+            continue
+        for phrase in phrases(text):
+            if phrase in owners and index not in owners[phrase]:
+                # Shared fragments ("这是一个非常小" → "这是一个非常小的") are not a copy.
+                half = len(phrase) // 2
+                whole = any(phrase == source[i] for i in owners[phrase])
+                if not whole and (phrase[:half] in source[index] or phrase[half:] in source[index]):
+                    continue
+                moved.add(index)
+                # The donor may have kept the text (copy) or lost it (move).
+                moved.update(
+                    i for i in owners[phrase]
+                    if i in result and phrase not in result[i] and len(result[i]) * 5 < len(source[i]) * 4
+                )
+    return moved
+
+
+def _valid_polished_segments(
+    polished: list[dict], original: list[dict], *, punctuation_only: bool = False,
+) -> list[dict]:
+    """Return uniquely matched cues that retain their own dialogue."""
+    bodies = {row["index"]: _split_speaker_prefix(str(row.get("text") or ""))[1] for row in original}
+    originals = {_cue_words(body) for body in bodies.values() if body}
 
     index_counts = Counter(segment.get("index") for segment in polished)
     timestamp_counts = Counter(segment.get("timestamp") for segment in original)
@@ -549,12 +644,19 @@ def _valid_polished_segments(polished: list[dict], original: list[dict]) -> list
             accepted.pop(index, None)
             ambiguous.add(index)
             continue
-        _, source_body = _split_speaker_prefix(str(source.get("text") or ""))
-        _, output_body = _split_speaker_prefix(str(segment.get("text") or ""))
-        if source_body and not output_body:
-            continue
         accepted[index] = {**source, "text": str(segment.get("text") or "").strip()}
-    return [accepted[source["index"]] for source in original if source["index"] in accepted]
+    moved = _moved_text(bodies, accepted)
+    valid = []
+    for index, source_body in bodies.items():
+        if index not in accepted or index in moved:
+            continue
+        _, output_body = _split_speaker_prefix(accepted[index]["text"])
+        if source_body and (not output_body or _content_drift(
+            source_body, output_body, originals, punctuation_only=punctuation_only,
+        )):
+            continue
+        valid.append(accepted[index])
+    return valid
 
 
 def _align_polished_to_input(polished: list[dict], original: list[dict]) -> list[dict]:

@@ -6,14 +6,15 @@
 
 - **媒体下载**: 支持 YouTube、Bilibili 等平台视频下载 (yt-dlp)
 - **本地文件处理**: 支持直接处理本地音视频文件
-- **平台字幕优先**: 自动下载平台字幕，LLM 补充说话人标注和标点
+- **字幕优先** 支持 YouTube 中文翻译字幕、本地外挂和内嵌文本字幕。也可直接导入 SRT、VTT 生成摘要和导图。详见[字幕和模型设置](docs/workflow-configuration.md)
+- **全局搜索** 按 `Ctrl+K` 搜索文件、字幕、说话人或常用操作。`Ctrl+F` 在字幕页查当前字幕，在文件页打开全局搜索。详见[搜索和筛选](docs/library-folders.md)
 - **人声分离**: UVR5 (audio-separator) 分离人声和背景音乐
-- **语音转录**: sherpa-onnx 统一运行 Qwen3-ASR、SenseVoice、Paraformer、Whisper ONNX，并保留 SiliconFlow API 与 MOSS 本地链路
+- **语音转录**: sherpa-onnx 统一运行 Qwen3-ASR、SenseVoice、Paraformer、Whisper ONNX，可选 Groq Whisper、硅基流动、兼容的转写 API 和本地 MOSS
 - **智能润色**: LLM 滑动窗口润色，修正错字、添加标点
-- **内容分析**: 自动提取关键信息、生成摘要和思维导图（支持 map-reduce 长文本）
+- **内容分析**: 从首版字幕提取主旨，润色后生成摘要和导图。支持在已有字幕上仅重写摘要或复核说话人
 - **统一 Web/PWA/Android**: 同一 React 界面服务本机 PC、服务器浏览器和 Capacitor Android
 - **Electron 桌面入口**: 双击启动、自动连接或启动后端、最小化后台处理，复用现有 Python 环境和模型
-- **响应式体验**: PC/Pad 使用顶部导航，手机使用底部导航与触控布局
+- **响应式体验**: 单行顶栏显示当前位置和常用操作，手机保留底部导航。设置支持搜索和分区跳转
 
 ## 项目结构
 
@@ -111,14 +112,18 @@ uv run python -m app.cli config set pyannote_device cpu
 uv run python -m app.cli config set local_llm_device cpu
 ```
 
-如果不希望在服务器上加载任何本地语音模型，也可切换为纯云端 API ASR 与固定 FFmpeg 切片：
+### 使用云端语音识别
+
+在 `backend` 目录选择一个预设。先用 `--dry-run` 查看变更。去掉该参数后保存设置。
 
 ```bash
-uv run python -m app.cli config set asr_provider siliconflow
-uv run python -m app.cli config set siliconflow_asr_chunk_strategy ffmpeg
-uv run python -m app.cli config set enable_diarization false
-uv run python -m app.cli config set enable_voiceprint false
+uv run python -m app.cli config preset groq-api --dry-run
+uv run python -m app.cli config preset siliconflow-api --dry-run
 ```
+
+两种预设都优先保存可用的平台字幕。没有可用字幕时才上传音频分段。默认只生成字幕和摘要。请在「设置 → 处理流程 → 语音识别」填写所选服务的密钥，并在「各步骤的模型」为全文总结选择可用的文本模型。只要字幕时可直接选「仅字幕」。
+
+[音视频流程配置](docs/workflow-configuration.md) 说明如何选择字幕、复核说话人和重写摘要。[Web 部署](docs/web-deployment.md) 说明如何配置云端模型和受限内存服务器。
 
 Playwright Python 包随 base 安装。小红书、知乎等浏览器抓取需要额外安装浏览器运行时：
 
@@ -243,7 +248,7 @@ cd web && npm run dev              # :5173
 
 1. **下载与导入**：从 URL 下载或导入本地音视频与图文，自动校验并优先复用合规的平台字幕。
 2. **人声分离**：可选运行 UVR5 分离人声与背景音乐，流式合并限制峰值内存。
-3. **语音识别与说话人分离**：支持 `llama.cpp`（Qwen3-ASR GGUF）、`sherpa-onnx`、SiliconFlow API 与 `moss`，可选 Pyannote 说话人聚类与声纹匹配。
+3. **语音识别与说话人分离**：支持 `llama.cpp`（Qwen3-ASR GGUF）、`sherpa-onnx`、Groq、SiliconFlow、兼容转写 API 与 `moss`，可选 Pyannote 说话人聚类与声纹匹配。
 4. **文本润色与分析**：LLM 核对说话人姓名、滑动窗口润色字幕、提取结构化分析、生成摘要与思维导图，完成后自动清理中间提取音频。
 5. **归档与多端同步**：写入 `data_root/archives/{title}/` 与 SQLite 归档索引，向其他设备增量同步纯文本产物与封面。
 
@@ -266,7 +271,7 @@ cd web && npm run dev              # :5173
 在前端设置页面或根目录 `config.json` 中配置：
 
 - **LLM**：Provider（OpenAI、Anthropic、DeepSeek、OpenAI 兼容端点、本地 `llama.cpp` / Transformers、OAuth CLI）与阶段模型绑定
-- **ASR 与说话人**：`llama.cpp`、`sherpa-onnx`、SiliconFlow 或 `moss` 模型路径，非手机端均可选 CPU 或 GPU 运行设备
+- **ASR 与说话人**：`llama.cpp`、`sherpa-onnx`、Groq、SiliconFlow、自定义转写 API 或 `moss`，非手机端均可选 CPU 或 GPU 运行设备
 - **UVR**：模型选择、模型目录与 CPU/GPU 运行设备
 - **多端协同**：远程服务器地址、API Token、优先执行节点与归档同步策略，详见[多设备协同与计算架构](docs/multi-device-architecture.md)
 

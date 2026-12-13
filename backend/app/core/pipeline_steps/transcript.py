@@ -53,18 +53,27 @@ def _render_recognition_srt(segments: list[dict[str, Any]]) -> str:
     return "\n\n".join(lines)
 
 
-def _user_language_hint(analysis: dict | None) -> str | None:
-    """Pull a human-readable primary-language name out of analysis output.
+def transcript_language(analysis: dict | None, extra: dict, fallback: str = "") -> str:
+    """The selected caption language can differ from the title and spoken language."""
+    for value in (
+        extra.get("selected_subtitle_lang"), (analysis or {}).get("language"),
+        extra.get("detected_language"), fallback,
+    ):
+        tag = str(value or "").strip()
+        if tag.lower() not in ("", "unknown", "auto", "und", "asr"):
+            return tag
+    return "unknown"
 
-    Falls back to whatever the analyze step returned (raw code/name) when we
-    don't have a mapping, and to ``None`` when analysis is empty.
-    """
-    if not analysis:
+
+def _user_language_hint(analysis: dict | None) -> str | None:
+    """Convert a track code or an analysis result to a readable prompt hint."""
+    raw = transcript_language(analysis, {})
+    if raw == "unknown":
         return None
-    raw = str(analysis.get("language") or "").strip()
-    if not raw or raw.lower() == "unknown":
-        return None
-    return _LANG_NAME.get(raw.lower(), raw)
+    tag = raw.lower().replace("_", "-").removeprefix("ai-")
+    if tag.startswith("zh-"):
+        return _LANG_NAME["zh-hant" if tag.startswith(("zh-hant", "zh-tw", "zh-hk")) else "zh"]
+    return _LANG_NAME.get(tag, _LANG_NAME.get(tag.split("-", 1)[0], raw))
 
 
 def _extract_internal_asr_error(recognition_segments: list[dict[str, Any]] | None) -> str | None:
@@ -99,6 +108,13 @@ def _plain_text_from_srt(srt_content: str) -> str:
     )
 
 
+def summary_input(text: str, context: dict) -> str:
+    """Keep time codes for long chapter summaries, omit them for short text."""
+    if "-->" not in text or (len(text) > 15000 and context.get("timeline")):
+        return text
+    return _plain_text_from_srt(text)
+
+
 async def _select_polish_track(
     tracks: list[dict],
     srt_text_hint: str = "",
@@ -121,7 +137,9 @@ async def _select_polish_track(
 
     if not tracks:
         raise ValueError("no tracks to select from")
-    if len(tracks) == 1 or not detect_with_llm:
+    # A translated track deliberately differs from the spoken language. The
+    # downloader has already applied the user's target-language priority.
+    if len(tracks) == 1 or not detect_with_llm or tracks[0].get("source_engine") == "yt-dlp":
         return tracks[0], tracks[0].get("lang") or "unknown"
 
     # Use the first (best — CC before AI) track's content as detection sample
@@ -166,7 +184,11 @@ def _save_all_tracks_as_transcripts(tracks: list[dict], task_dir: Path) -> list[
     The one chosen for polish will additionally get transcript_polished.srt
     (written elsewhere). Returns a list of manifest entries for metadata.json.
     """
-    from shutil import copyfile
+    from app.core.atomic_file import atomic_write_text
+    from app.services.recognition.subtitle_processor import (
+        _segments_to_original_srt,
+        parse_subtitle_file,
+    )
 
     manifest: list[dict] = []
     for t in tracks:
@@ -174,10 +196,17 @@ def _save_all_tracks_as_transcripts(tracks: list[dict], task_dir: Path) -> list[
         if not src.exists():
             continue
         lang = t.get("lang") or "unknown"
+        if not re.fullmatch(r"[\w-]{1,64}", lang):
+            continue
         dest = task_dir / f"transcript.{lang}.srt"
         try:
             if str(src.resolve()) != str(dest.resolve()):
-                copyfile(src, dest)
+                fmt = t.get("format") or "srt"
+                if fmt == "srt":
+                    content = src.read_text(encoding="utf-8-sig")
+                else:
+                    content = _segments_to_original_srt(parse_subtitle_file(str(src), fmt))
+                atomic_write_text(dest, content)
         except Exception as e:
             log_event(
                 logger, logging.WARNING, "subtitle.track.copy_failed", src=src, dest=dest, error=e
@@ -190,6 +219,8 @@ def _save_all_tracks_as_transcripts(tracks: list[dict], task_dir: Path) -> list[
                 "filename": dest.name,
                 "polished": False,
                 "source_engine": t.get("source_engine"),
+                "translated": bool(t.get("translated")),
+                "source_language": t.get("source_language"),
                 "validation": t.get("validation"),
             }
         )

@@ -6,7 +6,6 @@ import hashlib
 import json
 import logging
 import os
-import subprocess
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit, urlunsplit
@@ -203,56 +202,12 @@ class DiarizationService:
 
     @staticmethod
     def _load_audio(audio_path: Path) -> dict[str, Any]:
-        import numpy as np
-        import soundfile as sf
         import torch
-        import torchaudio
+        from app.services.recognition.pcm import load_mono_16k
 
-        try:
-            audio, sample_rate = sf.read(str(audio_path), dtype="float32", always_2d=False)
-        except sf.LibsndfileError:
-            # libsndfile cannot decode AAC/M4A. FFmpeg also normalizes channels
-            # and sample rate without writing another full-length audio file.
-            try:
-                decoded = subprocess.run(
-                    [
-                        "ffmpeg",
-                        "-nostdin",
-                        "-v",
-                        "error",
-                        "-protocol_whitelist",
-                        "file,pipe,crypto,data",
-                        "-i",
-                        str(audio_path),
-                        "-vn",
-                        "-ac",
-                        "1",
-                        "-ar",
-                        "16000",
-                        "-f",
-                        "f32le",
-                        "pipe:1",
-                    ],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    check=True,
-                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                )
-            except subprocess.CalledProcessError as exc:
-                message = exc.stderr.decode("utf-8", errors="replace")[-2000:]
-                raise RuntimeError(f"FFmpeg could not decode diarization audio: {message}") from exc
-            audio = np.frombuffer(decoded.stdout, dtype="<f4").copy()
-            sample_rate = 16000
-            if not audio.size:
-                raise RuntimeError(f"FFmpeg decoded no diarization audio: {audio_path}")
-        if audio.ndim > 1:
-            audio = np.mean(audio, axis=1)
-        if sample_rate != 16000:
-            waveform = torch.from_numpy(np.asarray(audio, dtype=np.float32))
-            audio = torchaudio.functional.resample(waveform, sample_rate, 16000).numpy()
-            sample_rate = 16000
-        waveform = torch.from_numpy(np.asarray(audio, dtype=np.float32)[None, :])
-        return {"waveform": waveform, "sample_rate": sample_rate}
+        samples = load_mono_16k(audio_path)
+        waveform = torch.from_numpy(samples).unsqueeze(0)
+        return {"waveform": waveform, "sample_rate": 16000}
 
     @staticmethod
     def _annotation_to_turns(output: Any) -> list[dict[str, Any]]:
@@ -379,7 +334,7 @@ class DiarizationService:
             # ASR cue timestamps locate the entire utterance, not individual
             # characters. Splitting text in proportion to diarization duration
             # invents word boundaries and turns brief overlaps into broken words.
-            # Attribute the intact cue to its speaker with the most total overlap.
+            # Keep ambiguous text intact and retain single-voice coverage for review.
             overlap_by_speaker: dict[str, float] = {}
             for index in indexes:
                 speaker = speakers[index]
@@ -393,7 +348,9 @@ class DiarizationService:
                     "reason": "整条字幕覆盖多位说话人，缺少逐词时间依据",
                 }
             else:
-                segment["speaker"] = next(iter(overlap_by_speaker))
+                speaker, seconds = next(iter(overlap_by_speaker.items()))
+                segment["speaker"] = speaker
+                segment["speaker_assignment"] = {"status": "single", "seconds": seconds}
             result.append(segment)
             assigned += 1
         logger.info(

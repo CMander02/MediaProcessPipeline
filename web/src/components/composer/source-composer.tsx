@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent }
 import { libraryFolderOptionLabel } from "@/lib/library-types"
 import { HugeiconsIcon } from "@hugeicons/react"
 import {
-  Cancel01Icon, FileAudioIcon, FileVideoIcon, FolderOpenIcon, Loading03Icon, PlayIcon, Upload01Icon,
+  Cancel01Icon, FileAudioIcon, FileVideoIcon, FolderOpenIcon, Loading03Icon, PlayIcon, SubtitleIcon, Upload01Icon,
 } from "@hugeicons/core-free-icons"
 
 import { api, type ExecutionNodesResponse, type ImportItemResult, type ImportSummary, type LibraryMatch, type Task } from "@/lib/api"
@@ -12,18 +12,19 @@ import { useSubmitHistory } from "@/hooks/use-submit-history"
 import { registerPageComposer, subscribeComposer, takeComposerIntake } from "@/lib/composer-store"
 import { formatDuration } from "@/lib/format"
 import { navigate } from "@/lib/router"
-import { isMediaFile, parseSources, removeSourceText, type SourceEntry } from "@/lib/source-input"
+import { isMediaFile, isSubtitleFileName, parseSources, removeSourceText, type SourceEntry } from "@/lib/source-input"
 import { sourceLabel } from "@/lib/task-display"
 import { cn } from "@/lib/utils"
 import { fetchSourceMeta, isMultiPart, libraryStateOf, type SourceMeta } from "@/components/composer/source-meta"
 import { CollectionSelector } from "@/components/composer/collection-selector"
+import { RerunConfirmDialog } from "@/components/rerun-confirm-dialog"
 import { FolderQueueDialog } from "@/components/folder-queue-dialog"
 import { PlatformIcon } from "@/components/platform-icon"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { WorkflowControls } from "@/components/workflow-controls"
-import { DEFAULT_WORKFLOW, workflowDefaults, type WorkflowConfig } from "@/lib/workflow"
+import { DEFAULT_WORKFLOW, subtitleMode, validSpeakerCount, workflowDefaults, workflowForServer, type SubtitleMode, type WorkflowConfig } from "@/lib/workflow"
 
 interface QueuedFile {
   id: string
@@ -62,6 +63,7 @@ function getMediaDuration(file: File): Promise<number | null> {
   })
 }
 
+const fileIcon = (name: string) => isSubtitleFileName(name) ? SubtitleIcon : isVideoName(name) ? FileVideoIcon : FileAudioIcon
 const isVideoName = (name: string) => /\.(mp4|mkv|avi|webm|mov|flv|wmv|m4v|ts)$/i.test(name)
 
 interface SourceComposerProps {
@@ -82,7 +84,8 @@ export function SourceComposer({ mode, onSubmitted, onCancel, onNavigate }: Sour
   const { folders } = useLibraryDirectory()
   const [execution, setExecution] = useState<ExecutionNodesResponse | null>(null)
   const [targetWorkerId, setTargetWorkerId] = useState("")
-  const [destination, setDestination] = useState(() => new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("folder") ?? "auto")
+  const [destination, setDestination] = useState(() => new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("folder") ?? "none")
+  const [rerunTarget, setRerunTarget] = useState<{ entry: SourceEntry; match: LibraryMatch } | null>(null)
   const [moveExisting, setMoveExisting] = useState(false)
   const [collectionFolders, setCollectionFolders] = useState<Set<string>>(() => new Set())
   const submitHistory = useSubmitHistory()
@@ -93,6 +96,11 @@ export function SourceComposer({ mode, onSubmitted, onCancel, onNavigate }: Sour
   const [workflowLoaded, setWorkflowLoaded] = useState(false)
   const [workflowError, setWorkflowError] = useState(false)
   const workflow = workflowOverride ?? defaultWorkflow
+  const [defaultMode, setDefaultMode] = useState<SubtitleMode>("auto")
+  const [transcriptOverride, setTranscriptOverride] = useState<SubtitleMode | null>(null)
+  const transcriptMode = transcriptOverride ?? defaultMode
+  const customized = Boolean(workflowOverride || transcriptOverride)
+  const forceAsr = transcriptMode === "asr"
   const [numSpeakers, setNumSpeakers] = useState("")
   const [hotwords, setHotwords] = useState<string[]>([])
   const [hotwordInput, setHotwordInput] = useState("")
@@ -120,7 +128,11 @@ export function SourceComposer({ mode, onSubmitted, onCancel, onNavigate }: Sour
     const load = async () => {
       try {
         const settings = await api.settings.get()
-        if (active) { setDefaultWorkflow(workflowDefaults(settings ?? {})); setWorkflowError(false) }
+        if (active) {
+          setDefaultWorkflow(workflowDefaults(settings ?? {}))
+          setDefaultMode(subtitleMode(settings))
+          setWorkflowError(false)
+        }
       } catch {
         if (active) setWorkflowError(true)
       } finally {
@@ -151,7 +163,7 @@ export function SourceComposer({ mode, onSubmitted, onCancel, onNavigate }: Sour
   const addFiles = useCallback((incoming: File[]) => {
     const media = incoming.filter(isMediaFile)
     if (media.length === 0) {
-      if (incoming.length) setError("只能添加音频或视频文件。")
+      if (incoming.length) setError("请选择音视频文件或 SRT、VTT 字幕。")
       return
     }
     if (!capabilities.browser_file_upload) {
@@ -166,15 +178,15 @@ export function SourceComposer({ mode, onSubmitted, onCancel, onNavigate }: Sour
       setFiles((current) => [...current, {
         id, name: file.name, size: file.size, duration: null, stagingId: "", stagingPath: "", uploading: true, error: "",
       }])
-      void Promise.all([getMediaDuration(file), api.pipeline.stage(file, controller.signal)])
+      void Promise.all([isSubtitleFileName(file.name) ? null : getMediaDuration(file), api.pipeline.stage(file, controller.signal)])
         .then(([duration, staged]) => {
           setFiles((current) => current.map((item) => item.id === id
             ? { ...item, duration, stagingId: staged.staging_id, stagingPath: staged.path, uploading: false }
             : item))
         })
-        .catch(() => {
+        .catch((reason: unknown) => {
           if (controller.signal.aborted) setFiles((current) => current.filter((item) => item.id !== id))
-          else setFiles((current) => current.map((item) => item.id === id ? { ...item, uploading: false, error: "上传失败" } : item))
+          else setFiles((current) => current.map((item) => item.id === id ? { ...item, uploading: false, error: reason instanceof Error ? reason.message : "上传失败" } : item))
         })
         .finally(() => abortControllers.current.delete(id))
     }
@@ -297,13 +309,15 @@ export function SourceComposer({ mode, onSubmitted, onCancel, onNavigate }: Sour
     }
     return counts
   }, { fresh: 0, reused: 0, active: 0, needsAction: 0, unknown: 0 })
-  const canSubmit = online && workflowLoaded && total > 0 && !submitting && uploadingCount === 0
+  const canMoveExisting = preview.reused + preview.active + preview.needsAction > 0 || destination !== "none" || collectionFolders.size > 0
+  const invalidCount = workflow.diarize && !validSpeakerCount(numSpeakers)
+  const canSubmit = online && workflowLoaded && !invalidCount && total > 0 && !submitting && uploadingCount === 0
     && (entries.length === 0 || capabilities.url_submission)
 
   const buildOptions = () => {
-    const options: Record<string, unknown> = { force_asr: false, workflow }
-    const speakers = Number.parseInt(numSpeakers, 10)
-    if (speakers > 0) options.num_speakers = speakers
+    const options: Record<string, unknown> = { force_asr: forceAsr, workflow: workflowForServer(workflow, capabilities.workflow_version) }
+    if (capabilities.workflow_version !== 1 && (transcriptMode === "text" || transcriptOverride)) options.subtitle_text_only = transcriptMode === "text"
+    if (workflow.diarize && numSpeakers && !invalidCount) options.num_speakers = Number(numSpeakers)
     if (hotwords.length > 0) options.hotwords = hotwords
     return options
   }
@@ -322,6 +336,11 @@ export function SourceComposer({ mode, onSubmitted, onCancel, onNavigate }: Sour
     setSummary(null)
     setError("")
     setWorkflowOverride(null)
+    setTranscriptOverride(null)
+    setMoveExisting(false)
+    setHotwords([])
+    setHotwordInput("")
+    setNumSpeakers("")
   }
 
   const handleSubmit = async () => {
@@ -334,7 +353,7 @@ export function SourceComposer({ mode, onSubmitted, onCancel, onNavigate }: Sour
       const options = buildOptions()
       const importDestination = {
         ...(destination === "auto" ? {} : { folder_id: destination === "none" ? null : destination }),
-        ...(moveExisting ? { move_existing: true } : {}),
+        ...(canMoveExisting && moveExisting ? { move_existing: true } : {}),
         ...(collectionFolders.size ? { collection_folders: [...collectionFolders].filter((source) => urlEntries.some((entry) => entry.source === source)).map((source) => ({ source, create_folder: true })) } : {}),
       }
       await lookup(sources.filter((source) => /^https?:\/\//.test(source)))
@@ -517,7 +536,7 @@ export function SourceComposer({ mode, onSubmitted, onCancel, onNavigate }: Sour
         />
         <p className="text-sm leading-relaxed text-muted-foreground">
           支持 B站、YouTube、小红书、X、知乎、小宇宙、播客和网页链接，也可以粘贴带链接的分享文字。
-          {capabilities.browser_file_upload && "音视频文件直接拖到窗口里。"}
+          {capabilities.browser_file_upload && "可直接拖入音视频或 SRT、VTT 字幕。"}
         </p>
       </div>
 
@@ -537,7 +556,7 @@ export function SourceComposer({ mode, onSubmitted, onCancel, onNavigate }: Sour
                   <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">
                     {entry.platform
                       ? <PlatformIcon platform={entry.platform} className="size-4" iconOnly />
-                      : <HugeiconsIcon icon={isVideoName(entry.source) ? FileVideoIcon : FileAudioIcon} className="size-4 text-muted-foreground" />}
+                      : <HugeiconsIcon icon={fileIcon(entry.source)} className="size-4 text-muted-foreground" />}
                   </span>
                   <div className="min-w-0 flex-1">
                     <p className={cn("truncate font-medium", skipped && "text-muted-foreground")} title={entry.source}>
@@ -549,7 +568,10 @@ export function SourceComposer({ mode, onSubmitted, onCancel, onNavigate }: Sour
                       {details?.uploader && <span className="max-w-48 truncate">{details.uploader}</span>}
                       {details?.duration ? <span className="tabular-nums">{formatDuration(details.duration)}</span> : null}
                       {multi && <span>{collection.collection_type === "ugc_season" ? "合集" : "分 P"} · {collection.items.length} 集</span>}
-                      {details?.subtitles?.length ? <span title={details.subtitles.join(", ")}>有平台字幕</span>
+                      {details?.preferredCaption && !forceAsr ? <span title="提交后会校验字幕时间范围">
+                        {details.preferredCaption.lang.toLowerCase().startsWith("zh") ? "中文" : details.preferredCaption.lang}
+                        {details.preferredCaption.translated ? "翻译字幕" : details.preferredCaption.type === "cc" ? "人工字幕" : "自动字幕"}
+                      </span> : details?.subtitles?.length ? <span title={details.subtitles.join(", ")}>有平台字幕</span>
                         : details?.autoCaptions ? <span>有自动字幕</span> : null}
                     </p>
                     {state && (
@@ -562,7 +584,7 @@ export function SourceComposer({ mode, onSubmitted, onCancel, onNavigate }: Sour
                         </span>
                         <button type="button" className="text-primary hover:underline" onClick={() => openArchive(state.match)}>打开</button>
                         {state.kind !== "processing" && state.kind !== "paused" && (
-                          <button type="button" disabled={submitting} className="text-muted-foreground hover:text-foreground hover:underline" onClick={() => void rerun(entry, state.match)}>仍然重新处理</button>
+                          <button type="button" disabled={submitting || invalidCount} className="text-muted-foreground hover:text-foreground hover:underline" onClick={() => state.match.task_id ? setRerunTarget({ entry, match: state.match }) : void rerun(entry, state.match)}>仍然重新处理</button>
                         )}
                       </p>
                     )}
@@ -606,19 +628,26 @@ export function SourceComposer({ mode, onSubmitted, onCancel, onNavigate }: Sour
           {files.map((item) => (
             <li key={item.id} className={cn("flex items-center gap-2.5 px-3 py-2 text-base", item.error && "bg-destructive/10 text-destructive")}>
               <HugeiconsIcon
-                icon={item.uploading ? Loading03Icon : isVideoName(item.name) ? FileVideoIcon : FileAudioIcon}
+                icon={item.uploading ? Loading03Icon : fileIcon(item.name)}
                 className={cn("size-4 shrink-0 text-muted-foreground", item.uploading && "animate-spin")}
               />
-              <span className="min-w-0 flex-1 truncate font-medium">{item.name}</span>
-              <span className="shrink-0 text-sm tabular-nums text-muted-foreground">
-                {item.error || (item.uploading ? "上传中…" : `${formatFileSize(item.size)}${item.duration != null ? ` · ${formatDuration(item.duration)}` : ""}`)}
-              </span>
+              <div className="min-w-0 flex-1">
+                <div className="truncate font-medium">{item.name}</div>
+                {item.error && <p role="alert" className="break-words text-sm">{item.error}</p>}
+              </div>
+              {!item.error && <span className="shrink-0 text-sm tabular-nums text-muted-foreground">
+                {item.uploading ? "上传中…" : `${formatFileSize(item.size)}${item.duration != null ? ` · ${formatDuration(item.duration)}` : ""}`}
+              </span>}
               <button type="button" aria-label={`移除 ${item.name}`} className="rounded p-0.5 text-muted-foreground/60 hover:text-foreground" onClick={() => removeFile(item.id)}>
                 <HugeiconsIcon icon={Cancel01Icon} className="size-3.5" />
               </button>
             </li>
           ))}
         </ul>
+      )}
+
+      {(readyFiles.some((item) => isSubtitleFileName(item.name)) || entries.some((item) => item.kind === "path" && isSubtitleFileName(item.source))) && (
+        <p className="text-sm text-muted-foreground">字幕文件单独处理，保留原始时间码，跳过下载和语音识别。</p>
       )}
 
       {unrecognized.length > 0 && (
@@ -638,6 +667,7 @@ export function SourceComposer({ mode, onSubmitted, onCancel, onNavigate }: Sour
               type="button"
               variant="outline"
               size="sm"
+              disabled={capabilities.filesystem_browse && (invalidCount || !workflowLoaded)}
               onClick={() => capabilities.filesystem_browse ? setShowFolderDialog(true) : folderInputRef.current?.click()}
             >
               <HugeiconsIcon icon={FolderOpenIcon} className="size-3.5" />
@@ -647,7 +677,7 @@ export function SourceComposer({ mode, onSubmitted, onCancel, onNavigate }: Sour
           <input
             ref={fileInputRef}
             type="file"
-            accept="video/*,audio/*"
+            accept="video/*,audio/*,.srt,.vtt"
             multiple
             className="hidden"
             onChange={(event) => {
@@ -662,7 +692,7 @@ export function SourceComposer({ mode, onSubmitted, onCancel, onNavigate }: Sour
             className="hidden"
             {...({ webkitdirectory: "", directory: "" } as React.InputHTMLAttributes<HTMLInputElement>)}
             onChange={(event) => {
-              if (event.target.files) { addFiles(Array.from(event.target.files)); event.target.value = "" }
+              if (event.target.files) { addFiles(Array.from(event.target.files).filter((item) => !isSubtitleFileName(item.name))); event.target.value = "" }
             }}
           />
         </div>
@@ -682,32 +712,35 @@ export function SourceComposer({ mode, onSubmitted, onCancel, onNavigate }: Sour
       {/* Options sit above the submit button so they are seen before starting */}
       <details className="rounded-lg border p-3" open={workflowError || undefined}>
         <summary className="cursor-pointer text-sm font-medium">
-          处理流程 · {workflowOverride ? "本次自定义" : "使用全局默认"}
-          <span className="ml-2 font-normal text-muted-foreground">ASR 自动 · {workflow.separate ? "分离人声" : "跳过人声分离"}</span>
+          处理流程 · {customized ? "本次自定义" : "使用全局默认"}
+          <span className="mt-1 block pl-4 text-xs font-normal text-muted-foreground sm:ml-2 sm:inline sm:pl-0 sm:text-sm">{forceAsr ? "强制语音识别" : transcriptMode === "text" ? "有字幕时仅存文字" : "字幕优先"} · {workflow.summary ? "生成摘要" : "不生成摘要"}</span>
         </summary>
         <div className="mt-4 flex flex-col gap-3">
           {workflowError && <p className="text-sm text-muted-foreground">未能读取全局默认，将按下方已选步骤提交。</p>}
-          <WorkflowControls value={workflow} onChange={setWorkflowOverride} disabled={submitting || !workflowLoaded} />
-          {workflowOverride && <Button type="button" variant="ghost" size="sm" className="self-start"
-            onClick={() => setWorkflowOverride(null)}>恢复全局默认</Button>}
+          <WorkflowControls value={workflow} onChange={setWorkflowOverride} disabled={submitting || !workflowLoaded}
+            mode={transcriptMode} onModeChange={setTranscriptOverride} version={capabilities.workflow_version} />
+          {customized && <Button type="button" variant="ghost" size="sm" className="self-start"
+            onClick={() => { setWorkflowOverride(null); setTranscriptOverride(null) }}>恢复全局默认</Button>}
           <p className="text-xs text-muted-foreground">这里的调整只影响本次提交{total > 1 ? `的 ${total} 项` : ""}。</p>
         </div>
       </details>
-      <fieldset className="grid gap-x-4 gap-y-2 rounded-lg border bg-muted/30 px-3 py-2.5 sm:grid-cols-[auto_auto_minmax(0,1fr)]">
+      <fieldset className="grid gap-x-4 gap-y-2 rounded-lg border bg-muted/30 px-3 py-2.5 sm:grid-cols-[auto_minmax(0,1fr)]">
         <legend className="sr-only">处理选项</legend>
-        <label className="flex flex-col gap-1">
+        {workflow.diarize && <label className="flex flex-col gap-1">
           <span className="text-sm font-medium">说话人数</span>
           <Input
             type="number"
             min="1"
-            max="20"
+            max="32"
+            step="1"
+            aria-invalid={invalidCount}
             value={numSpeakers}
             onChange={(event) => setNumSpeakers(event.target.value)}
             placeholder="自动"
             className="h-8 w-20 text-sm"
           />
-        </label>
-        <div className="flex min-w-0 flex-col gap-1">
+        </label>}
+        <div className={workflow.diarize ? "flex min-w-0 flex-col gap-1" : "col-span-full flex min-w-0 flex-col gap-1"}>
           <span className="text-sm font-medium">热词</span>
           <div
             className="flex min-h-8 cursor-text flex-wrap items-center gap-1 rounded-md border bg-background px-1.5 py-1"
@@ -733,6 +766,12 @@ export function SourceComposer({ mode, onSubmitted, onCancel, onNavigate }: Sour
             />
           </div>
         </div>
+        {invalidCount && <p className="col-span-full text-xs text-destructive" role="alert">
+          说话人数请填 1 到 32 的整数，留空则自动判断。
+        </p>}
+        {workflow.diarize && numSpeakers && !invalidCount && !forceAsr && <p className="col-span-full text-xs text-muted-foreground">
+          人数只限制语音识别。要忽略已有字幕，请在处理流程中选择「强制语音识别」。
+        </p>}
       </fieldset>
 
       {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
@@ -761,8 +800,12 @@ export function SourceComposer({ mode, onSubmitted, onCancel, onNavigate }: Sour
           if (!information || information === "loading" || !isMultiPart(information.collection)) return null
           return <label key={entry.key} className="flex w-full items-center gap-2 text-sm"><input type="checkbox" checked={collectionFolders.has(entry.source)} disabled={submitting} onChange={(event) => setCollectionFolders((current) => { const next = new Set(current); if (event.target.checked) next.add(entry.source); else next.delete(entry.source); return next })} />以「{information.collection.title || information.title || "此合集"}」创建文件夹</label>
         })}
-        <label className="flex min-w-0 items-center gap-2 whitespace-nowrap text-sm max-md:w-full">导入到<select className="h-9 min-w-0 max-w-52 rounded-md border bg-background px-2" aria-label="导入到文件夹" value={destination} disabled={submitting} onChange={(event) => setDestination(event.target.value)}><option value="auto">自动归入已识别合集</option><option value="none">未归类</option>{folders.map((folder) => <option key={folder.id} value={folder.id}>{libraryFolderOptionLabel(folder, folders)}</option>)}</select></label>
-        <label className="flex items-center gap-1.5 text-xs"><input type="checkbox" checked={moveExisting} disabled={submitting} onChange={(event) => setMoveExisting(event.target.checked)} />移动已有归属的内容</label>
+        <label className="flex min-w-0 items-center gap-2 whitespace-nowrap text-sm max-md:w-full">导入到<select className="h-9 min-w-0 max-w-52 rounded-md border bg-background px-2" aria-label="导入到文件夹" value={destination} disabled={submitting} onChange={(event) => { setDestination(event.target.value); setMoveExisting(false) }}><option value="none">不自动归类</option><option value="auto">自动归入已识别合集</option>{folders.map((folder) => <option key={folder.id} value={folder.id}>{libraryFolderOptionLabel(folder, folders)}</option>)}</select></label>
+        <RerunConfirmDialog open={Boolean(rerunTarget)} onOpenChange={(open) => { if (!open) setRerunTarget(null) }}
+          title={rerunTarget?.match.title ?? ""} onConfirm={() => {
+            if (rerunTarget) void rerun(rerunTarget.entry, rerunTarget.match)
+          }} />
+        {canMoveExisting && <label className="flex items-center gap-1.5 text-xs"><input type="checkbox" checked={moveExisting} disabled={submitting} onChange={(event) => setMoveExisting(event.target.checked)} />{destination === "none" && !collectionFolders.size ? "同时移出原文件夹" : "移动已有归属的内容"}</label>}
         <p className="min-w-0 basis-full text-sm text-muted-foreground empty:hidden md:flex-1 md:basis-44">
           {uploadingCount > 0 ? `${uploadingCount} 个文件上传中…`
             : total > 100 ? `已选 ${total} 项，将分 ${Math.ceil(total / 100)} 批提交，每批最多 100 项`

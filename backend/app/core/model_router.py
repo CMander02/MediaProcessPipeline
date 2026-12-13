@@ -13,7 +13,8 @@ from typing import Any
 from app.core.settings import RuntimeSettings
 
 LLM_STAGES = {"analyze", "polish", "summary", "mindmap"}
-ASR_PROVIDERS = {"moss_cpp", "llama_cpp", "sherpa_onnx", "siliconflow"}
+LOCAL_ASR_PROVIDERS = {"moss_cpp", "llama_cpp", "sherpa_onnx"}
+ASR_PROVIDERS = LOCAL_ASR_PROVIDERS | {"siliconflow", "groq"}
 
 _DEFAULT_SHERPA_MODEL = "qwen3-asr-0.6b-int8"
 _DEFAULT_DEEPSEEK_API_BASE = "https://api.deepseek.com"
@@ -223,6 +224,19 @@ def _deepseek_stage_values(rt: RuntimeSettings, stage: str) -> tuple[str, str, s
     return stage_map[stage]
 
 
+def _native_llm_issue(rt: RuntimeSettings, provider_id: str, model_id: str) -> str:
+    """Native adapters also honor the switches in the provider registry."""
+    if provider_id in (rt.deleted_provider_ids or []):
+        return "provider was removed"
+    provider = _find_provider(rt, provider_id)
+    if provider and not provider.get("enabled", True):
+        return "provider is disabled"
+    selected = _find_provider_model(provider, model_id) if model_id else None
+    if selected and not selected.get("enabled", True):
+        return "model is disabled"
+    return ""
+
+
 def resolve_deepseek_llm_binding(rt: RuntimeSettings, stage: str = "polish") -> LLMBinding:
     """Resolve DeepSeek native v4 options for a given LLM stage."""
 
@@ -245,7 +259,8 @@ def resolve_deepseek_llm_binding(rt: RuntimeSettings, stage: str = "polish") -> 
     if thinking_type == "enabled" and effort:
         request_kwargs["reasoning_effort"] = effort
 
-    configured = bool(rt.deepseek_api_key and model)
+    issue = _native_llm_issue(rt, "deepseek", model)
+    configured = bool(rt.deepseek_api_key and model and not issue)
     return LLMBinding(
         provider="deepseek",
         stage=normalized_stage,
@@ -254,7 +269,7 @@ def resolve_deepseek_llm_binding(rt: RuntimeSettings, stage: str = "polish") -> 
         api_base=api_base,
         api_key=rt.deepseek_api_key,
         configured=configured,
-        reason="" if configured else "deepseek_api_key or stage model is empty",
+        reason="" if configured else issue or "deepseek_api_key or stage model is empty",
         request_kwargs=request_kwargs,
     )
 
@@ -333,7 +348,8 @@ def resolve_llm_binding(
         }
         if rt.anthropic_api_base:
             request_kwargs["api_base"] = rt.anthropic_api_base
-        configured = bool(rt.anthropic_api_key and model_name)
+        issue = _native_llm_issue(rt, "anthropic", model_name)
+        configured = bool(rt.anthropic_api_key and model_name and not issue)
         return LLMBinding(
             provider="anthropic",
             stage=normalized_stage,
@@ -342,7 +358,7 @@ def resolve_llm_binding(
             api_base=rt.anthropic_api_base,
             api_key=rt.anthropic_api_key,
             configured=configured,
-            reason="" if configured else "anthropic_api_key or anthropic_model is empty",
+            reason="" if configured else issue or "anthropic_api_key or anthropic_model is empty",
             request_kwargs=request_kwargs,
         )
 
@@ -355,7 +371,8 @@ def resolve_llm_binding(
         }
         if rt.openai_api_base:
             request_kwargs["api_base"] = rt.openai_api_base
-        configured = bool(rt.openai_api_key and model_name)
+        issue = _native_llm_issue(rt, "openai", model_name)
+        configured = bool(rt.openai_api_key and model_name and not issue)
         return LLMBinding(
             provider="openai",
             stage=normalized_stage,
@@ -364,7 +381,7 @@ def resolve_llm_binding(
             api_base=rt.openai_api_base,
             api_key=rt.openai_api_key,
             configured=configured,
-            reason="" if configured else "openai_api_key or openai_model is empty",
+            reason="" if configured else issue or "openai_api_key or openai_model is empty",
             request_kwargs=request_kwargs,
         )
 
@@ -808,12 +825,13 @@ def resolve_asr_binding(
     if option_provider:
         provider = option_provider
         source = "task_option"
+    elif bool(options.get("api_flow", False)):
+        candidate = _canonical_provider_id(asr_runtime_binding.get("provider_id") or rt.asr_provider)
+        provider = candidate if candidate and candidate not in LOCAL_ASR_PROVIDERS else "siliconflow"
+        source = "api_flow"
     elif audio_flow == "moss":
         provider = "moss_cpp"
         source = "task_flow" if options.get("audio_processing_flow") else "audio_flow"
-    elif bool(options.get("api_flow", False)):
-        provider = "siliconflow"
-        source = "api_flow"
     elif asr_runtime_binding.get("provider_id"):
         provider = _canonical_provider_id(asr_runtime_binding.get("provider_id"))
         source = "runtime_binding"
@@ -821,7 +839,7 @@ def resolve_asr_binding(
         provider = _normalize_provider(rt.asr_provider)
         source = "settings"
 
-    if provider not in ASR_PROVIDERS:
+    if provider not in ASR_PROVIDERS and not _find_provider_model(_find_provider(rt, provider), capability="asr"):
         supported = ", ".join(sorted(ASR_PROVIDERS))
         raise ValueError(f"Unsupported ASR provider '{provider}'. Supported providers: {supported}")
 
@@ -948,72 +966,53 @@ def resolve_asr_binding(
             },
         )
 
-    provider_binding: ProviderModelBinding | None = None
-    if (
-        provider == "siliconflow"
-        and _canonical_provider_id(asr_runtime_binding.get("provider_id")) == "siliconflow"
-    ):
-        provider_binding = resolve_provider_model_binding(
-            rt,
-            asr_runtime_binding["provider_id"],
-            asr_runtime_binding.get("model_id", ""),
-            "asr",
-        )
-
-    api_base = (
-        provider_binding.api_base
-        if provider_binding
-        else _normalize_siliconflow_base(rt.siliconflow_api_base)
+    # The selected endpoint, key and model travel together. Never borrow the
+    # active provider's key or model for an explicitly selected different one.
+    same_provider = _canonical_provider_id(asr_runtime_binding.get("provider_id")) == provider
+    bound_model = asr_runtime_binding.get("model_id") if same_provider else ""
+    model = _clean_text(options.get("asr_model") or bound_model or getattr(rt, f"{provider}_asr_model", ""))
+    record = _find_provider(rt, provider)
+    defaults = {}
+    reason = ""
+    if record is not None:
+        selected = resolve_provider_model_binding(rt, provider, model, "asr")
+        api_base = selected.api_base
+        api_key = _clean_text(record.get("api_key"))
+        endpoint = selected.endpoint
+        model = selected.model_id
+        defaults = selected.request_kwargs.get("default_params", {})
+        if not selected.configured or selected.model_type != "asr":
+            reason = selected.reason or "the selected model does not support audio transcription"
+    else:
+        api_base = _base_with_optional_v1(getattr(rt, f"{provider}_api_base", ""))
+        api_key = _clean_text(getattr(rt, f"{provider}_api_key", ""))
+        endpoint = _endpoint_for_model_type(api_base, "asr")
+    if provider in (rt.deleted_provider_ids or []):
+        reason = "ASR provider was removed"
+    if not api_base or not endpoint or not model or (provider in {"groq", "siliconflow"} and not api_key):
+        reason = reason or f"{provider} 缺少 API 地址、密钥或语音识别模型"
+    lang_hint = language or getattr(rt, f"{provider}_asr_language", "") or None
+    strategy = _normalize_provider(
+        options.get("asr_chunk_strategy") or getattr(rt, f"{provider}_asr_chunk_strategy", "ffmpeg")
     )
-    api_key = provider_binding.api_key if provider_binding else rt.siliconflow_api_key
-    lang_hint = language or rt.siliconflow_asr_language or None
-    chunk_strategy = _normalize_provider(
-        options.get("asr_chunk_strategy") or rt.siliconflow_asr_chunk_strategy
-    )
-    bound_model = _clean_text(asr_runtime_binding.get("model_id"))
-    model = provider_binding.model_id if provider_binding else (
-        bound_model if provider == "siliconflow" and bound_model else rt.siliconflow_asr_model
-    )
-    endpoint = provider_binding.endpoint if provider_binding else (
-        f"{api_base}/audio/transcriptions" if api_base else ""
-    )
-    default_params = (
-        provider_binding.request_kwargs.get("default_params", {})
-        if provider_binding
-        else {}
-    )
-    binding_ready = provider_binding.configured if provider_binding else True
-    configured = bool(binding_ready and api_base and api_key and model and endpoint)
     diarize = bool(
-        diarization_enabled
-        and rt.pyannote_model_path
-        and not options.get("disable_diarization", False)
+        diarization_enabled and rt.pyannote_model_path
+        and not options.get("disable_diarization", False) and not options.get("api_flow", False)
     )
     return ASRBinding(
-        provider="siliconflow",
-        source=source,
-        model=model,
-        api_base=api_base,
-        api_key=api_key,
-        language=lang_hint,
-        diarize=diarize,
-        num_speakers=num_speakers,
-        chunk_strategy=chunk_strategy,
-        configured=configured,
-        reason="" if configured else (
-            provider_binding.reason if provider_binding and provider_binding.reason else
-            "siliconflow api_base, api_key, endpoint, or model is empty"
-        ),
+        provider=provider, source=source, model=model, api_base=api_base, api_key=api_key,
+        language=lang_hint, diarize=diarize, num_speakers=num_speakers, chunk_strategy=strategy,
+        configured=not reason, reason=reason,
         request_kwargs={
             "endpoint": endpoint,
             "model": model,
             "language": lang_hint,
-            "max_chunk_sec": rt.siliconflow_asr_max_chunk_sec,
-            "timeout_sec": rt.siliconflow_asr_timeout_sec,
-            "chunk_strategy": chunk_strategy,
+            "max_chunk_sec": getattr(rt, f"{provider}_asr_max_chunk_sec", 30),
+            "timeout_sec": getattr(rt, f"{provider}_asr_timeout_sec", 120),
+            "chunk_strategy": strategy,
             "diarize": diarize,
             "num_speakers": num_speakers,
-            "default_params": default_params,
+            "default_params": defaults,
         },
     )
 

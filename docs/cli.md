@@ -73,7 +73,11 @@ mpp submit URL --collection ITEM_ID_1,ITEM_ID_2
 mpp submit URL --episodes 1-5,8 --collection-folder
 mpp submit URL --folder "课程笔记" --move-existing
 mpp run SOURCE --only-transcribe --no-diarize
+mpp run "访谈.srt"
+mpp run "演讲.vtt" --only-transcribe
 ```
+
+直接指定 SRT 或 VTT 文件时，MPP 会沿用时间码并跳过语音识别。扫描目录时只自动提交音视频，以免同名外挂字幕被重复导入。可以用带引号的 `"*.srt"` 单独导入多份字幕。
 
 `run` 和 `submit` 默认按可识别的 URL 来源标识匹配已有任务或归档，并显示 `reused` 或 `skipped`。每次独立提交的本机文件使用各自的归档标识。等待模式仅跟踪新提交的任务。使用 `--force-duplicate` 可创建新任务。使用 `--folder` 指定虚拟文件夹，使用 `--move-existing` 可移动匹配的已有内容。
 
@@ -115,7 +119,7 @@ mpp task watch REF
 mpp task cancel [REF...] [--all-active]
 mpp task pause REF...
 mpp task resume [REF...] [--all-paused]
-mpp task rerun REF [--checkpoint|--full] [--from speaker_review|polish|analyze] [--wait]
+mpp task rerun REF [--checkpoint|--full] [--from speaker_review|polish|analyze|summary] [--focus TEXT] [--wait]
 mpp task delete [REF...] [--status failed|cancelled] --yes
 mpp task cleanup-duplicates [--apply] [--yes]
 mpp retry REF [--new]
@@ -124,7 +128,9 @@ mpp retry --all-failed
 
 任务引用支持完整 UUID、唯一 ID 前缀以及 `@last`、`@fail`、`@run`、`@queued`、`@paused`、`@completed`、`@active`。多匹配前缀会返回候选并使用退出码 4。
 
-`task rerun --from` 复用原始字幕或已选平台字幕，重新生成指定阶段及其下游产物。启用润色的任务使用 `--from analyze` 时需要已有润色稿。`retry` 恢复暂停任务，或从失败和取消任务的 checkpoint 重跑。`--new` 按原任务参数另建任务。
+`mpp task rerun REF --from summary --focus "说明结论、反例和适用范围" --wait` 只生成摘要，优先使用已保存的润色稿。可省略 `--focus`。仅 `summary` 接受该选项。写入失败时保留原摘要。已完成的任务会恢复完成状态，单次重写的失败或取消记录在 `result.summary_rewrite` 中。此时 `--wait` 返回退出码 1。
+
+`task rerun --from speaker_review|polish|analyze` 会清除指定阶段及其下游的旧产物，再使用已有字幕重新处理。启用润色的任务使用 `--from analyze` 时需要已有润色稿。`retry` 恢复暂停任务，或从失败和取消任务的 checkpoint 重跑。`--new` 按原任务参数另建任务。
 
 兼容入口：`tasks`、`list`、`status`、`show`、`attach`、`retry`、`open`、`cancel`。
 
@@ -156,7 +162,7 @@ mpp speaker list REF
 mpp speaker pending REF
 mpp speaker rename REF OLD_NAME NEW_NAME [--on-conflict ask|merge|new] [--regenerate]
 mpp speaker autofill REF [--wait]
-mpp speaker repair REF [--mode all|failed] [--wait]
+mpp speaker repair REF [--mode all|failed|audio] [--num-speakers N] [--wait]
 mpp speaker preview REF
 mpp speaker assign REF NAME --cue 2,4-5
 mpp speaker apply-preview REF [--cues 2,4-5|--all] [--yes]
@@ -166,6 +172,8 @@ mpp speaker confirm REF
 归档引用支持 archive ID、task ID、唯一前缀、精确路径、精确标题和 `@last`。字幕导入会校验 SRT 条目，并通过 filesystem write-through 同步 SQLite artifact。
 
 `read`、`search` 和 `speaker inspect` 支持本机 daemon 离线时读取本地资料库。`read --view transcript` 支持按时间范围、章节、字幕编号、说话人和文本筛选，也可用 `--bilingual zh,en` 显示双语。`archive slim` 默认预览将清理的媒体文件及空间，确认后保留文本产物。按文件夹执行时使用 `mpp folder batch slim --folder FOLDER`。
+
+`mpp speaker repair REF --mode audio --num-speakers 2 --wait` 使用原音视频和 Pyannote 重新判断字幕的说话人。人数可省略，指定时为 1 到 32。`--mode all` 用字幕上下文复核。两个模式都先生成候选，使用 `mpp speaker preview REF` 检查，再用 `mpp speaker apply-preview REF --cues 2,4 --yes` 应用所选条目。需要刷新摘要时，单独执行 `mpp task rerun REF --from summary --wait`。
 
 ### 虚拟文件夹
 
@@ -191,7 +199,7 @@ mpp config patch --from settings-patch.json
 mpp config replace --from settings.json [--dry-run] --yes
 mpp config export [--redacted] [--output FILE]
 mpp config validate [--from FILE]
-mpp config preset api-flow|local-models [--dry-run]
+mpp config preset groq-api|siliconflow-api|api-flow|local-models [--dry-run]
 
 mpp provider list
 mpp provider show ID

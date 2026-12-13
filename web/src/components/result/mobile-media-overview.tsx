@@ -12,6 +12,7 @@ import { ArchiveCoverFallback } from "@/components/archive-cover-fallback"
 import { PlatformIcon } from "@/components/platform-icon"
 import { resolveArchivePlatform } from "@/lib/archive-filters"
 import { SummaryTab } from "./summary-tab"
+import { Button } from "@/components/ui/button"
 
 export function MobileMediaOverview({ view, actions }: { view: ReturnType<typeof useResultViewer>; actions: ReactNode }) {
   const [expanded, setExpanded] = useState(false)
@@ -41,9 +42,16 @@ export function MobileMediaOverview({ view, actions }: { view: ReturnType<typeof
       {expanded && description && <p className="whitespace-pre-wrap break-words text-sm leading-7 text-muted-foreground">{description}</p>}
       {taskError && <p role="alert" className="break-words text-sm text-destructive">{taskError}</p>}
     </section>
-    {summary && <section aria-labelledby="mobile-summary-title" className="border-y">
-      <h2 id="mobile-summary-title" className="px-4 pt-3 text-sm font-medium">内容摘要</h2>
-      <SummaryTab content={summary} scrollable={false} />
+    {(summary || view.canRerunTranscript) && <section aria-labelledby="mobile-summary-title" className="border-y">
+      <div className="flex min-h-11 items-center justify-between gap-2 pl-4 pr-2">
+        <h2 id="mobile-summary-title" className="text-sm font-medium">内容摘要</h2>
+        {view.canRerunTranscript && <Button type="button" size="sm" variant="ghost" className="min-h-11 px-2 text-primary"
+          disabled={view.rerunBlocked} onClick={() => view.setRerunStage("summary")}>
+          {summary ? "重写摘要" : "生成摘要"}
+        </Button>}
+      </div>
+      {summary && view.derivedContentStale && !view.summaryRefreshed && <p className="px-4 text-xs text-muted-foreground">人物已修改，请核对摘要中的姓名。</p>}
+      {summary && <SummaryTab content={summary} scrollable={false} />}
     </section>}
     {!summary && view.generatedContentLoading && <p role="status" className="px-4 py-3 text-sm text-muted-foreground">正在加载摘要…</p>}
     <MobileMediaQueue current={archive} />
@@ -56,7 +64,7 @@ function MobileMediaQueue({ current }: { current: ArchiveItem | null }) {
   const [limit, setLimit] = useState(20)
   const [failedThumbs, setFailedThumbs] = useState<Set<string>>(() => new Set())
   const scope = library.scope === "all" ? {} : library.folder ? { folder_id: library.folder } : { unclassified: true }
-  const media = library.media.filter((value) => value !== "image").join(",") || "video,audio"
+  const media = library.media.filter((value) => value === "video" || value === "audio").join(",") || "video,audio"
   const { archives, total, loading, error } = useArchivePage({ page: 1, page_size: limit, ...archiveQueryFilters(library), media, ...scope })
   const items = archives.filter((item) => (item.has_video || item.has_audio) && item.path !== current?.path && (!current?.content_key || item.content_key !== current.content_key))
   const open = (item: ArchiveItem) => {

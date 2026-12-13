@@ -26,7 +26,6 @@ def _build_options(
     if api_flow:
         opts["api_flow"] = True
         opts["skip_separation"] = True
-        opts["asr_provider"] = "siliconflow"
         opts["asr_chunk_strategy"] = "ffmpeg"
         opts["disable_diarization"] = True
         opts["disable_voiceprint"] = True
@@ -88,7 +87,6 @@ def _apply_direct_runtime_overrides(options: dict) -> None:
         raise typer.Exit(1)
 
     updates = {
-        "asr_provider": "siliconflow",
         "siliconflow_asr_chunk_strategy": "ffmpeg",
         "enable_diarization": False,
         "enable_voiceprint": False,
@@ -130,11 +128,9 @@ def _create_direct_task(source: str, options: dict):
     )
 
     if _looks_like_local_path(clean_source):
-        path = Path(clean_source)
-        title = path.stem
-        media_type = (
-            "video" if path.suffix.lower() in {".mp4", ".mkv", ".avi", ".webm", ".mov"} else "audio"
-        )
+        from app.core.source_resolver import local_media_type
+        title = Path(clean_source).stem
+        media_type = local_media_type(clean_source)
     else:
         title = str(task.id)
         media_type = "unknown"

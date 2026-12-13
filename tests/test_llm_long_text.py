@@ -212,3 +212,29 @@ async def test_short_summary_stays_single_pass(local_service, monkeypatch):
     monkeypatch.setattr(local_service, "_call", call)
     assert (await local_service.summarize("短内容"))["tldr"] == "短摘要"
     assert len(calls) == 1
+
+
+
+@pytest.mark.asyncio
+async def test_chinese_summary_enforces_string_arrays_only_on_final_json(local_service, monkeypatch):
+    from app.services.analysis.prompts.summarize import SUMMARY_RESPONSE_SCHEMA
+
+    calls = []
+
+    async def call(prompt, **options):
+        calls.append((prompt, options))
+        if "intermediate excerpt digest" in options["system_prompt"]:
+            return '{"facts":["结论"]}'
+        return '{"tldr":"样本不足，暂缓发布。","key_facts":["样本不足"],"action_items":[],"topics":[]}'
+
+    monkeypatch.setattr(local_service, "_call", call)
+    await local_service.summarize("正文" * 5000, user_language="Simplified Chinese", source_context={"summary_focus": "说明限制"})
+    assert len(calls) > 1 and all("response_schema" not in options for _, options in calls[:-1])
+    prompt, options = calls[-1]
+    assert options["response_schema"] == SUMMARY_RESPONSE_SCHEMA
+    assert options["response_schema"]["properties"]["action_items"]["items"]["type"] == "string"
+    assert "简体中文" in prompt and "说明限制" in prompt and '"summary_focus"' not in prompt
+    calls.clear()
+    await local_service.detail("正文", user_language="Simplified Chinese")
+    assert "Markdown" in calls[-1][1]["system_prompt"]
+    assert "response_schema" not in calls[-1][1]

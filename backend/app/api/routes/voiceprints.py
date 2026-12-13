@@ -63,7 +63,8 @@ class SpeakerRenameRequest(BaseModel):
 
 
 class SpeakerRepairRequest(BaseModel):
-    mode: Literal["failed", "all", "auto"]
+    mode: Literal["failed", "all", "auto", "audio"]
+    num_speakers: StrictInt | None = Field(None, ge=1, le=32)
 
 
 class SpeakerReconcileRequest(BaseModel):
@@ -79,6 +80,7 @@ class SpeakerAssignmentRequest(BaseModel):
     assignments: list[SpeakerCueAssignment] | None = None
     apply_preview: bool = False
     preview_indices: list[StrictInt] | None = None
+    expected_run_id: str | None = None
     expected_srt: str | None = None
 
 
@@ -268,7 +270,7 @@ async def assign_task_speakers(task_id: UUID, req: SpeakerAssignmentRequest):
 async def repair_task_speakers(task_id: UUID, req: SpeakerRepairRequest):
     from app.core.queue import get_task_queue
     try:
-        queued = await get_task_queue().repair_speakers(task_id, req.mode)
+        queued = await get_task_queue().repair_speakers(task_id, **req.model_dump(exclude_none=True))
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not queued:

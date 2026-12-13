@@ -2,6 +2,7 @@ import { useEffect, useState } from "react"
 import { HugeiconsIcon } from "@hugeicons/react"
 import { ArrowLeft02Icon, ArrowRight02Icon } from "@hugeicons/core-free-icons"
 
+import { desktopApp } from "@/lib/desktop-bridge"
 import { cn } from "@/lib/utils"
 import { goLibraryHistory, libraryHistoryState } from "@/lib/router"
 
@@ -39,6 +40,7 @@ export function HistoryButtons({ className }: { className?: string }) {
   })
 
   useEffect(() => {
+    if (!desktopApp) return
     const nav = navigationApi()
     const update = () => {
       setState(nav ? { back: nav.canGoBack, forward: nav.canGoForward } : libraryHistoryState())
@@ -66,7 +68,10 @@ export function HistoryButtons({ className }: { className?: string }) {
     }
   }, [])
 
-  const button = "flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
+  // Browsers already provide native back/forward controls and shortcuts.
+  if (!desktopApp) return null
+
+  const button = "flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
   return (
     <div className={cn("flex shrink-0 items-center", className)}>
       <button type="button" className={button} disabled={!state.back} onClick={() => go("back")} aria-label="后退" title="后退 (Alt+←)">

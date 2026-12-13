@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import "@testing-library/jest-dom/vitest"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { SubmitPage } from "./submit-page"
-import { DEFAULT_WORKFLOW } from "@/lib/workflow"
+import { DEFAULT_WORKFLOW, minimalWorkflow } from "@/lib/workflow"
 import { api, type BilibiliCollectionResult, type Task } from "@/lib/api"
 import { navigate } from "@/lib/router"
 import { notifySuccess } from "@/lib/notify"
@@ -12,9 +12,10 @@ vi.mock("@/lib/router", () => ({ navigate: vi.fn() }))
 vi.mock("@/hooks/use-library-directory", () => ({ useLibraryDirectory: () => ({ folders: [] }), libraryChanged: vi.fn() }))
 vi.mock("@/lib/notify", () => ({ notifySuccess: vi.fn() }))
 vi.mock("@/hooks/use-active-tasks", () => ({ useActiveTasks: () => ({ tasks: [], loaded: true }) }))
+const server = vi.hoisted(() => ({ version: 2 }))
 vi.mock("@/hooks/use-app-access-context", () => ({ useAppAccess: () => ({
   online: true, authExpired: false,
-  capabilities: { mode: "local", authenticated: true, url_submission: true, browser_file_upload: true,
+  capabilities: { mode: "local", workflow_version: server.version, authenticated: true, url_submission: true, browser_file_upload: true,
     browser_folder_upload: true, task_control: true, settings: true, filesystem_browse: true,
     local_path_submission: true, open_local_folder: true, archive_mutation: true },
 }) }))
@@ -48,6 +49,7 @@ async function showCollection(data: BilibiliCollectionResult) {
 const openCollection = () => fireEvent.click(screen.getByRole("button", { name: /选择其他视频/ }))
 
 beforeEach(() => {
+  server.version = 2
   vi.spyOn(api.execution, "nodes").mockResolvedValue({ enabled: false, preferred_worker_id: "", offline_policy: "fallback_server", nodes: [] })
   vi.spyOn(api.settings, "get").mockResolvedValue({} as never)
   vi.spyOn(api.tasks, "list").mockResolvedValue([])
@@ -68,13 +70,48 @@ describe("collection selection", () => {
     enter("https://example.com/workflow")
     fireEvent.click(screen.getByText(/处理流程 ·/))
     await waitFor(() => expect(screen.getByRole("checkbox", { name: "人声分离" })).not.toBeChecked())
-    expect(screen.getByText("ASR 语音识别 · 自动")).toBeInTheDocument()
+    expect(screen.getByRole("combobox", { name: "字幕来源" })).toHaveValue("auto")
     fireEvent.click(screen.getByRole("checkbox", { name: "字幕润色" }))
     await submit()
     await waitFor(() => expect(api.tasks.importSources).toHaveBeenCalledWith(["https://example.com/workflow"], {
       force_asr: false, workflow: { ...DEFAULT_WORKFLOW, separate: false, polish: false },
-    }))
+    }, { folder_id: null }))
     expect(patch).not.toHaveBeenCalled()
+  })
+
+  it("allows a one-off media download under a text-only default and drops disabled speaker limits", async () => {
+    vi.mocked(api.settings.get).mockResolvedValue({ subtitle_text_only: true } as never)
+    render(<SubmitPage />)
+    expect(screen.queryByText("同时移出原文件夹")).not.toBeInTheDocument()
+    enter("https://example.com/full-media")
+    fireEvent.click(screen.getByText(/处理流程 ·/))
+    const mode = await screen.findByRole("combobox", { name: "字幕来源" })
+    await waitFor(() => expect(mode).toHaveValue("text"))
+    fireEvent.change(mode, { target: { value: "auto" } })
+    fireEvent.change(screen.getByRole("spinbutton", { name: "说话人数" }), { target: { value: "2" } })
+    fireEvent.click(screen.getByRole("button", { name: "仅字幕" }))
+    expect(screen.queryByRole("spinbutton", { name: "说话人数" })).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "仅字幕" })).toHaveAttribute("aria-pressed", "true")
+    await submit()
+    await waitFor(() => expect(api.tasks.importSources).toHaveBeenCalledWith(["https://example.com/full-media"], {
+      force_asr: false, subtitle_text_only: false, workflow: minimalWorkflow(false),
+    }, { folder_id: null }))
+  })
+
+  it("requires a whole speaker count and submits the largest supported value without truncation", async () => {
+    render(<SubmitPage />)
+    enter("https://example.com/panel")
+    const count = screen.getByRole("spinbutton", { name: "说话人数" })
+    for (const value of ["0", "2.5", "33"]) {
+      fireEvent.change(count, { target: { value } })
+      expect(screen.getByText(/请填 1 到 32 的整数/)).toBeInTheDocument()
+      expect(screen.getByRole("button", { name: /^开始处理/ })).toBeDisabled()
+    }
+    fireEvent.change(count, { target: { value: "32" } })
+    await submit()
+    await waitFor(() => expect(api.tasks.importSources).toHaveBeenCalledWith(["https://example.com/panel"], {
+      force_asr: false, workflow: DEFAULT_WORKFLOW, num_speakers: 32,
+    }, { folder_id: null }))
   })
 
   it("submits only the current video without opening the selector", async () => {
@@ -82,7 +119,7 @@ describe("collection selection", () => {
     const data = collection()
     await showCollection(data)
     await submit()
-    await waitFor(() => expect(api.tasks.importSources).toHaveBeenCalledWith([data.items[0].url], { force_asr: false, workflow: DEFAULT_WORKFLOW }))
+    await waitFor(() => expect(api.tasks.importSources).toHaveBeenCalledWith([data.items[0].url], { force_asr: false, workflow: DEFAULT_WORKFLOW }, { folder_id: null }))
     expect(navigate).toHaveBeenCalledWith("#/result/task/task-0")
   })
 
@@ -102,7 +139,7 @@ describe("collection selection", () => {
     fireEvent.click(screen.getByRole("button", { name: "返回提交" }))
     expect(api.tasks.importSources).not.toHaveBeenCalled()
     await submit()
-    await waitFor(() => expect(api.tasks.importSources).toHaveBeenCalledWith(data.items.slice(0, 2).map((item) => item.url), { force_asr: false, workflow: DEFAULT_WORKFLOW }))
+    await waitFor(() => expect(api.tasks.importSources).toHaveBeenCalledWith(data.items.slice(0, 2).map((item) => item.url), { force_asr: false, workflow: DEFAULT_WORKFLOW }, { folder_id: null }))
   })
 
   it("keeps other members available when the pasted video is already in the library", async () => {
@@ -118,7 +155,7 @@ describe("collection selection", () => {
     expect(screen.getByLabelText("选择 第二集")).toBeChecked()
     fireEvent.click(screen.getByRole("button", { name: "返回提交" }))
     await submit()
-    await waitFor(() => expect(api.tasks.importSources).toHaveBeenCalledWith(data.items.slice(1).map((item) => item.url), { force_asr: false, workflow: DEFAULT_WORKFLOW }))
+    await waitFor(() => expect(api.tasks.importSources).toHaveBeenCalledWith(data.items.slice(1).map((item) => item.url), { force_asr: false, workflow: DEFAULT_WORKFLOW }, { folder_id: null }))
   })
 
   it("refreshes the directory and keeps only still-present selections", async () => {
@@ -152,7 +189,7 @@ describe("collection selection", () => {
     render(<SubmitPage />)
     await showCollection(data)
     await submit()
-    await waitFor(() => expect(api.tasks.importSources).toHaveBeenCalledWith([data.items[0].url], { force_asr: false, workflow: DEFAULT_WORKFLOW }))
+    await waitFor(() => expect(api.tasks.importSources).toHaveBeenCalledWith([data.items[0].url], { force_asr: false, workflow: DEFAULT_WORKFLOW }, { folder_id: null }))
   })
 
   it("retries a failed directory request instead of caching the failure", async () => {
@@ -192,6 +229,22 @@ describe("collection selection", () => {
 })
 
 describe("submission", () => {
+  it("keeps imports working while the pre-update daemon is still running", async () => {
+    server.version = 1
+    render(<SubmitPage />)
+    enter("https://example.com/older")
+    fireEvent.click(screen.getByText(/处理流程 ·/))
+    expect(screen.getByText(/后端仍在运行旧版流程/)).toBeInTheDocument()
+    expect(screen.queryByText("有平台字幕时只保存文字")).not.toBeInTheDocument()
+    expect(screen.queryByRole("checkbox", { name: "看画面估计人数" })).not.toBeInTheDocument()
+    await submit()
+    await waitFor(() => expect(api.tasks.importSources).toHaveBeenCalledWith(["https://example.com/older"], {
+      force_asr: false,
+      workflow: { source_analysis: true, separate: true, diarize: true, speaker_review: true,
+        polish: true, analyze: true, summary: true, mindmap: true, detail: true },
+    }, { folder_id: null }))
+  })
+
   it("creates a collection folder only for the currently submitted collection", async () => {
     render(<SubmitPage />)
     const data = collection()
@@ -199,7 +252,21 @@ describe("submission", () => {
     fireEvent.click(screen.getByLabelText(`以「${data.title}」创建文件夹`))
     await submit()
     await waitFor(() => expect(api.tasks.importSources).toHaveBeenCalledWith([data.items[0].url], { force_asr: false, workflow: DEFAULT_WORKFLOW }, {
-      collection_folders: [{ source: data.items[0].url, create_folder: true }],
+      folder_id: null, collection_folders: [{ source: data.items[0].url, create_folder: true }],
+    }))
+  })
+
+  it("keeps automatic collection matching opt-in and allows the caption-only path", async () => {
+    render(<SubmitPage />)
+    enter("https://example.com/subtitles")
+    expect(screen.getByLabelText("导入到文件夹")).toHaveValue("none")
+    fireEvent.change(screen.getByLabelText("导入到文件夹"), { target: { value: "auto" } })
+    fireEvent.click(screen.getByText(/处理流程 ·/))
+    const mode = await screen.findByRole("combobox", { name: "字幕来源" })
+    fireEvent.change(mode, { target: { value: "text" } })
+    await submit()
+    await waitFor(() => expect(api.tasks.importSources).toHaveBeenCalledWith(["https://example.com/subtitles"], {
+      force_asr: false, subtitle_text_only: true, workflow: DEFAULT_WORKFLOW,
     }))
   })
 
@@ -214,7 +281,7 @@ describe("submission", () => {
     render(<SubmitPage />)
     enter("https://youtu.be/aaaaaaaaaaa\nhttps://example.com/video")
     await submit()
-    await waitFor(() => expect(api.tasks.importSources).toHaveBeenCalledWith(["https://youtu.be/aaaaaaaaaaa", "https://example.com/video"], { force_asr: false, workflow: DEFAULT_WORKFLOW }))
+    await waitFor(() => expect(api.tasks.importSources).toHaveBeenCalledWith(["https://youtu.be/aaaaaaaaaaa", "https://example.com/video"], { force_asr: false, workflow: DEFAULT_WORKFLOW }, { folder_id: null }))
     expect(navigate).not.toHaveBeenCalled()
   })
 
@@ -236,11 +303,11 @@ describe("submission", () => {
     expect(screen.getByText(/将分 2 批提交/)).toBeInTheDocument()
     await submit()
     await screen.findByText(/新增 100 项/)
-    expect(api.tasks.importSources).toHaveBeenNthCalledWith(1, sources.slice(0, 100), { force_asr: false, workflow: DEFAULT_WORKFLOW })
-    expect(api.tasks.importSources).toHaveBeenNthCalledWith(2, sources.slice(100), { force_asr: false, workflow: DEFAULT_WORKFLOW })
+    expect(api.tasks.importSources).toHaveBeenNthCalledWith(1, sources.slice(0, 100), { force_asr: false, workflow: DEFAULT_WORKFLOW }, { folder_id: null })
+    expect(api.tasks.importSources).toHaveBeenNthCalledWith(2, sources.slice(100), { force_asr: false, workflow: DEFAULT_WORKFLOW }, { folder_id: null })
     expect(navigate).not.toHaveBeenCalled()
     await submit()
-    await waitFor(() => expect(api.tasks.importSources).toHaveBeenNthCalledWith(3, sources.slice(100), { force_asr: false, workflow: DEFAULT_WORKFLOW }))
+    await waitFor(() => expect(api.tasks.importSources).toHaveBeenNthCalledWith(3, sources.slice(100), { force_asr: false, workflow: DEFAULT_WORKFLOW }, { folder_id: null }))
   })
 
   it("uses full rerun for a single explicitly requested video", async () => {
@@ -250,6 +317,8 @@ describe("submission", () => {
     render(<SubmitPage />)
     enter(source)
     fireEvent.click(await screen.findByRole("button", { name: "仍然重新处理" }))
+    expect(rerun).not.toHaveBeenCalled()
+    fireEvent.click(await screen.findByRole("button", { name: "全部重新处理" }))
     await waitFor(() => expect(rerun).toHaveBeenCalledWith("old"))
     expect(api.tasks.importSources).not.toHaveBeenCalled()
   })
@@ -281,7 +350,7 @@ describe("submission", () => {
     await waitFor(() => expect(screen.queryByText("上传中…")).not.toBeInTheDocument())
     await submit()
     await screen.findByText(/新增 0 项 · 复用 0 项/)
-    expect(api.tasks.importSources).toHaveBeenCalledWith(["C:/media/local.mp3", "C:/staging/video.mp4"], { force_asr: false, workflow: DEFAULT_WORKFLOW })
+    expect(api.tasks.importSources).toHaveBeenCalledWith(["C:/media/local.mp3", "C:/staging/video.mp4"], { force_asr: false, workflow: DEFAULT_WORKFLOW }, { folder_id: null })
     expect(screen.getByText("video.mp4")).toBeInTheDocument()
     expect(linkBox()).toHaveValue("C:/media/local.mp3")
   })
@@ -311,7 +380,7 @@ describe("execution device selection", () => {
     fireEvent.change(selector, { target: { value: target } })
     enter("https://example.com/routed")
     await submit()
-    await waitFor(() => expect(api.tasks.importSources).toHaveBeenCalledWith(["https://example.com/routed"], { force_asr: false, workflow: DEFAULT_WORKFLOW }, {}, target))
+    await waitFor(() => expect(api.tasks.importSources).toHaveBeenCalledWith(["https://example.com/routed"], { force_asr: false, workflow: DEFAULT_WORKFLOW }, { folder_id: null }, target))
   })
 
   it("sends selected execution device for uploaded files and local paths", async () => {
@@ -330,6 +399,6 @@ describe("execution device selection", () => {
     await waitFor(() => expect(api.pipeline.stage).toHaveBeenCalledOnce())
     await waitFor(() => expect(screen.queryByText("上传中…")).not.toBeInTheDocument())
     await submit()
-    await waitFor(() => expect(api.tasks.importSources).toHaveBeenCalledWith(["/media/local.mp3", "/staging/routed.mp4"], { force_asr: false, workflow: DEFAULT_WORKFLOW }, {}, "pc"))
+    await waitFor(() => expect(api.tasks.importSources).toHaveBeenCalledWith(["/media/local.mp3", "/staging/routed.mp4"], { force_asr: false, workflow: DEFAULT_WORKFLOW }, { folder_id: null }, "pc"))
   })
 })

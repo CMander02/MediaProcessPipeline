@@ -1,18 +1,19 @@
 """Recognition service entrypoint."""
 
-import asyncio
 import hashlib
 import json
 import logging
 from pathlib import Path
 from typing import Any, Callable
 
+from app.core.model_router import ASR_PROVIDERS, LOCAL_ASR_PROVIDERS
 from app.core.settings import get_runtime_settings
+from app.core.workspace_lifecycle import run_in_thread
 from app.services.recognition.base import ASRService
 
 logger = logging.getLogger(__name__)
 
-SUPPORTED_ASR_PROVIDERS = {"moss_cpp", "llama_cpp", "sherpa_onnx", "siliconflow"}
+SUPPORTED_ASR_PROVIDERS = ASR_PROVIDERS
 
 __all__ = [
     "SUPPORTED_ASR_PROVIDERS",
@@ -56,8 +57,9 @@ def get_asr_service(provider: str | None = None) -> ASRService:
         from app.services.recognition.moss_cpp_asr import get_moss_cpp_service
 
         return get_moss_cpp_service()
-    supported = ", ".join(sorted(SUPPORTED_ASR_PROVIDERS))
-    raise ValueError(f"Unsupported ASR provider '{provider_id}'. Supported providers: {supported}")
+    from app.services.recognition.cloud_asr import get_cloud_asr_service
+
+    return get_cloud_asr_service(provider_id)
 
 
 def release_asr_models() -> None:
@@ -159,28 +161,14 @@ async def transcribe_audio(
                 runtime_config=binding.request_kwargs,
                 progress_callback=report_progress,
             )
-        if provider_id == "siliconflow":
-            return service.transcribe(
-                audio_path,
-                language=binding.language,
-                diarize=binding.diarize,
-                num_speakers=binding.num_speakers,
-                chunk_strategy=binding.chunk_strategy,
-            )
-        if provider_id == "moss_cpp":
-            return service.transcribe(
-                audio_path,
-                language=binding.language,
-                diarize=True,
-                num_speakers=binding.num_speakers,
-                progress_callback=progress_callback,
-                **binding.request_kwargs,
-            )
+        # MOSS handles speaker labels during local inference.
         return service.transcribe(
             audio_path,
             language=binding.language,
-            diarize=binding.diarize,
+            diarize=True,
             num_speakers=binding.num_speakers,
+            progress_callback=progress_callback,
+            **binding.request_kwargs,
         )
 
     # Keep completed local ASR/alignment across interruption in the subsequent
@@ -225,8 +213,12 @@ async def transcribe_audio(
                 )
         except (OSError, ValueError, TypeError, AttributeError):
             pass
-    if result is None:
-        result = await asyncio.to_thread(_run_transcribe)
+    if provider_id not in LOCAL_ASR_PROVIDERS:
+        result = await service.transcribe_async(
+            audio_path, binding, output_dir=output_dir, progress_callback=report_progress,
+        )
+    elif result is None:
+        result = await run_in_thread(_run_transcribe)
         if checkpoint:
             checkpoint.parent.mkdir(parents=True, exist_ok=True)
             temporary = checkpoint.with_suffix(".tmp")
@@ -255,8 +247,15 @@ async def transcribe_audio(
                         "message": "正在执行完整音频说话人分离",
                     }
                 )
+            # A full recording and pyannote weights should not compete with ASR
+            # and ForcedAligner on constrained CPU/GPU devices.
+            from app.core.compute_device import supports_model_residency
+
+            if (provider_id in {"sherpa_onnx", "llama_cpp"} and hasattr(service, "release")
+                    and not supports_model_residency(probe=False)):
+                await run_in_thread(service.release)
             cache_path = Path(output_dir) / "diarization.json" if output_dir else None
-            diarization_result = await asyncio.to_thread(
+            diarization_result = await run_in_thread(
                 get_diarization_service().apply,
                 diarization_audio_path or audio_path,
                 raw_segments,
@@ -300,6 +299,8 @@ async def transcribe_audio(
         srt_path = output_dir / f"{Path(audio_path).stem}.srt"
         srt_path.write_text(srt_content, encoding="utf-8")
         logger.info(f"Saved SRT to: {srt_path}")
+        if provider_id not in LOCAL_ASR_PROVIDERS:
+            (output_dir / ".cloud-asr-checkpoint.json").unlink(missing_ok=True)
 
     return {
         "provider": provider_id,

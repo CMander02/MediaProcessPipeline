@@ -72,6 +72,17 @@ describe("multi-device settings", () => {
     expect(api.sync.pull).toHaveBeenCalledOnce()
   })
 
+  it("reports folder-only changes even when no new archives were downloaded", async () => {
+    vi.mocked(api.sync.pull).mockResolvedValueOnce({ enabled: true, library_changed: true, upserted: 0, deleted: 0, skipped: 0 })
+    vi.spyOn(api.sync, "push").mockResolvedValue({ enabled: true, uploaded: 0, library_pushed: true })
+    render(<MultiDeviceSettings {...props} />)
+    expect(screen.getByText(/虚拟文件夹、内容归属/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "立即拉取同步" }))
+    await screen.findByText(/文件夹和归属已更新/)
+    fireEvent.click(screen.getByRole("button", { name: "立即推送同步" }))
+    await screen.findByText(/文件夹设置已同步/)
+  })
+
   it("reports pull errors and allows retry", async () => {
     vi.mocked(api.sync.pull).mockRejectedValueOnce(new Error("SHA-256 校验失败"))
     render(<MultiDeviceSettings {...props} />)

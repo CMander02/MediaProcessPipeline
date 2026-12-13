@@ -166,11 +166,11 @@ async def _write_summary_files(
     task_dir: Path,
     metadata: MediaMetadata,
     summary: dict[str, Any],
+    *,
+    expected: dict[str, str | None] | None = None,
+    refreshed_metadata: dict | None = None,
 ) -> None:
-    """Persist structured and rendered summary outputs."""
-    await _write_text_artifact(
-        task, task_dir, "summary.json", json.dumps(summary, indent=2, ensure_ascii=False)
-    )
+    """Render both outputs before changing an existing summary."""
 
     from app.services.archiving.archive import SUMMARY_TEMPLATE, get_archive_service, summary_sections_markdown
 
@@ -183,7 +183,19 @@ async def _write_summary_files(
         key_facts=_svc._fmt_list(summary.get("key_facts", [])),
     )
     sum_content += summary_sections_markdown(summary)
-    await _write_text_artifact(task, task_dir, "summary.md", sum_content)
+    files = {
+        "summary.json": json.dumps(summary, indent=2, ensure_ascii=False),
+        "summary.md": sum_content,
+    }
+    if expected is None:
+        for name, content in files.items():
+            await _write_text_artifact(task, task_dir, name, content)
+        return
+    if refreshed_metadata is not None:
+        files["metadata.json"] = json.dumps(refreshed_metadata, indent=2, ensure_ascii=False)
+    get_artifact_store().replace_group(task.id, task_dir, files, expected)
+    for name in files:
+        await _emit_file_ready(task, name, str(task_dir / name))
 
 
 async def _emit_file_ready(task: Task, filename: str, file_path: str) -> None:
@@ -230,6 +242,13 @@ async def _prepare_source_context(
         enrich=enrich,
     )
     payload = context.model_dump(mode="json")
+    visual = metadata.extra.get("visual_speaker_count") or {}
+    if (stage_enabled(task, "visual_speaker_count") and not task.options.get("num_speakers")
+            and visual.get("status") == "applied" and visual.get("max_speakers")):
+        payload["speaker_count_hint"] = {
+            "min": 1, "max": visual["max_speakers"], "confidence": visual["confidence"],
+            "evidence": "多个全景出现相同的发言群体，仅作人数上限",
+        }
     await _write_text_artifact(
         task,
         task_dir,
@@ -241,7 +260,7 @@ async def _prepare_source_context(
         "entities": len(context.entities),
         "timeline": len(context.timeline),
         "speaker_candidates": len(context.speaker_candidates),
-        "speaker_count_hint": context.speaker_count_hint.model_dump(mode="json"),
+        "speaker_count_hint": payload["speaker_count_hint"],
     }
     return payload
 

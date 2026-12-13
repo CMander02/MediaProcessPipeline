@@ -398,7 +398,7 @@ def _conditions(groups: LibraryGroups, *, search, media, source, status, duplica
         where.append("(" + " OR ".join(MEDIA_CONDITIONS[item] for item in media) + ")")
     if search.strip():
         where.append("instr(title_search, ?) > 0")
-        values.append(search.lower())
+        values.append(search.strip().lower())
     if source:
         where.append(_in_clause("platform", source))
         values.extend(source)
@@ -497,7 +497,21 @@ def query_library(
         archive_total = _count(conn, clause, values)
         snapshot.archive_total_cache[filter_cache_key] = archive_total
     all_folders = snapshot.all_folders if include_folders else []
-    folders = [folder for folder in all_folders if not search.strip() or search.lower() in folder['name'].lower()]
+    folders = all_folders
+    file_filter = media or source or status or duplicates
+    if all_folders and (search.strip() or file_filter):
+        # A folder only belongs in filtered results when one of its files
+        # matches. A title search alone can also find the folder by name.
+        all_clause, all_values = _conditions(groups, **{**filters, "scope_ids": None})
+        matching_folders = {
+            folder_map.get(groups.content_keys.get(row[0]))
+            for row in conn.execute(
+                "SELECT archive_id FROM archive_sync_index WHERE " + all_clause, all_values,
+            )
+        }
+        term = search.strip().lower()
+        folders = [folder for folder in all_folders if folder["id"] in matching_folders
+                   or (not file_filter and term in folder["name"].lower())]
     total = archive_total + len(folders)
     page = max(1, min(page, max(1, (total + page_size - 1) // page_size))) if offset is None else max(1, page)
     # Runs of the same source sit next to each other when listing duplicates.
@@ -546,9 +560,17 @@ def query_library(
         folders = [copy.deepcopy(folder) for folder in folders if folder['id'] in chosen_folders]
     cached_facets = snapshot.facets_cache.get(filter_cache_key)
     if cached_facets is None:
-        cached_facets = _facets(conn, groups, **filters)
         if include_folders:
-            cached_facets['total'] += len(all_folders)
+            # Facet options count files across the tree. Pagination still
+            # counts each top-level folder as one card.
+            cached_facets = _facets(conn, groups, **{**filters, "scope_ids": None})
+            root_total = _count(conn, *_conditions(
+                groups, search="", media=[], source=[], status=[], duplicates=False,
+                scope_ids=filters["scope_ids"],
+            ))
+            cached_facets["total"] = root_total + len(all_folders)
+        else:
+            cached_facets = _facets(conn, groups, **filters)
         snapshot.facets_cache[filter_cache_key] = cached_facets
     facets = copy.deepcopy(cached_facets)
     return {

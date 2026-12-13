@@ -26,6 +26,10 @@ interface SpeakerPanelProps {
   /** Decide pending lines and name anonymous voices in the background */
   onAutoFill?: () => void
   autoFill?: { busy: boolean; error?: string | null }
+  onReview?: () => void
+  reviewLabel?: string
+  reviewError?: string | null
+  reviewing?: boolean
   /** Summary and mind map were written before the latest name changes */
   stale?: boolean
   onRegenerate?: () => void
@@ -53,7 +57,7 @@ function isAnonymous(name: string): boolean {
 export function SpeakerPanel({
   subtitles, duration, currentTime, onSeek, onRenameSpeaker,
   renaming = false, editingDisabled = false, compact = false, collapsed, onCollapsedChange, quality,
-  hints, onAutoFill, autoFill, stale = false, onRegenerate, regenerating = false,
+  hints, onAutoFill, autoFill, onReview, reviewLabel, reviewError, reviewing, stale = false, onRegenerate, regenerating = false,
 }: SpeakerPanelProps) {
   const [expandedLocal, setExpandedLocal] = useState(false)
   const controlled = onCollapsedChange !== undefined
@@ -128,8 +132,16 @@ export function SpeakerPanel({
         </span>
       )}
       {quality?.reason && quality.status === "constraint_conflict" && <span>· {quality.reason}</span>}
+      {onReview && (
+        <Button type="button" size="sm" variant="outline" className="ml-auto h-7 px-2 text-xs"
+          disabled={editingDisabled || busy} onClick={onReview}>
+          {reviewLabel ?? "复核说话人"}
+        </Button>
+      )}
+      {reviewing && <span>正在复核说话人…</span>}
+      {reviewError && <span className="basis-full text-destructive">复核没有完成。{reviewError}</span>}
       {(canAutoFill || busy) && (
-        <Button type="button" size="sm" variant="outline" className="ml-auto h-6 gap-1 px-2 text-xs"
+        <Button type="button" size="sm" variant="outline" className={cn("h-7 gap-1 px-2 text-xs", !onReview && "ml-auto")}
           disabled={busy || !canAutoFill} onClick={onAutoFill}
           title="按前后文判断待定字幕，用标题、上传者等来源信息给匿名声音起名。你改过的名字不会变。">
           <HugeiconsIcon icon={busy ? Loading03Icon : AiMagicIcon} className={cn("size-3.5", busy && "animate-spin")} />
@@ -141,7 +153,7 @@ export function SpeakerPanel({
   )
   const staleNotice = stale && onRegenerate ? (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-900 dark:text-amber-200">
-      <span className="min-w-0 flex-1">人物改过了，摘要和导图还是按原来的名字写的。改完再更新也可以。</span>
+      <span className="min-w-0 flex-1">人物已修改，请核对先前生成的笔记。</span>
       <Button type="button" size="sm" variant="outline" className="h-6 shrink-0 gap-1 bg-background px-2 text-xs" disabled={regenerating} onClick={onRegenerate}>
         {regenerating && <HugeiconsIcon icon={Loading03Icon} className="size-3.5 animate-spin" />}
         更新摘要和导图

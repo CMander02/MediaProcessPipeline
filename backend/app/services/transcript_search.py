@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 # The polished transcript when there is one, else the raw one.
 TRANSCRIPT_FILES = ("transcript_polished.srt", "transcript.srt")
 SCHEMA_VERSION = 1
+_SCHEMA_LOCK = threading.Lock()
 # Catch up with the library at most this often.
 REFRESH_SECONDS = 30.0
 
@@ -124,14 +125,18 @@ class TranscriptSearchService:
         conn = sqlite3.connect(path, timeout=30)
         conn.row_factory = sqlite3.Row
         try:
-            conn.execute("PRAGMA journal_mode=WAL")
-            if conn.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
-                conn.executescript(
-                    "DROP TABLE IF EXISTS cue_text; DROP TABLE IF EXISTS cue;"
-                    " DROP TABLE IF EXISTS archive;"
-                )
-                conn.executescript(_SCHEMA)
-                conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            # A first search starts a writer and a reader together. Changing
+            # journal mode concurrently can raise SQLITE_BUSY even with a timeout.
+            with _SCHEMA_LOCK:
+                if conn.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+                    conn.execute("PRAGMA journal_mode=WAL")
+                    conn.executescript(
+                        "BEGIN IMMEDIATE;"
+                        " DROP TABLE IF EXISTS cue_text; DROP TABLE IF EXISTS cue;"
+                        " DROP TABLE IF EXISTS archive;"
+                        + _SCHEMA
+                        + f"PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                    )
             yield conn
         finally:
             conn.close()
@@ -247,7 +252,8 @@ class TranscriptSearchService:
             self._refresh_in_background()
         result: dict[str, Any] = {
             "query": text, "groups": [], "speakers": [],
-            "indexing": self._progress is not None, "progress": self._progress,
+            "indexing": self._progress is not None or bool(self._thread and self._thread.is_alive()),
+            "progress": self._progress,
         }
         if speaker is not None:
             result["speaker_filter"] = speaker

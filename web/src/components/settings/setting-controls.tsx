@@ -293,7 +293,7 @@ function FieldError({ error }: { error?: string }) {
 }
 
 /** Commits a text field on blur or Enter when it changed; Esc puts the saved value back. */
-function useCommittedText(value: string, onCommit: (next: string) => void) {
+function useCommittedText(value: string, onCommit: (next: string) => Promise<void>) {
   const [draft, setDraft] = useState({ savedValue: value, text: value })
   const committed = useRef<{ savedValue: string; text: string } | null>(null)
   if (draft.savedValue !== value) setDraft({ savedValue: value, text: value })
@@ -301,8 +301,11 @@ function useCommittedText(value: string, onCommit: (next: string) => void) {
   const setText = (next: string) => setDraft({ savedValue: value, text: next })
   const commit = () => {
     if (text === value || (committed.current?.savedValue === value && committed.current.text === text)) return
-    committed.current = { savedValue: value, text }
-    onCommit(text)
+    const entry = { savedValue: value, text }
+    committed.current = entry
+    void onCommit(text).finally(() => {
+      if (committed.current === entry) committed.current = null
+    })
   }
   return {
     text,
@@ -328,7 +331,7 @@ export function PathPickerRow(props: PathPickerRowProps) {
       <PathPickerRowEditor
         key={props.settingKey}
         {...props}
-        onCommit={(next) => void field.save(next)}
+        onCommit={field.save}
         status={<SaveStatus saving={Boolean(props.saving[props.settingKey])} change={field.change} canUndo onUndo={field.undo} />}
       />
       <FieldError error={field.error} />
@@ -344,7 +347,7 @@ function PathPickerRowEditor({
   pickerLabel = "选择",
   onCommit,
   status,
-}: PathPickerRowProps & { onCommit: (next: string) => void; status: ReactNode }) {
+}: PathPickerRowProps & { onCommit: (next: string) => Promise<void>; status: ReactNode }) {
   const { text, setText, inputProps } = useCommittedText(value, onCommit)
 
   const readOnly = useContext(SettingsReadOnly)
@@ -439,7 +442,7 @@ export function SettingRow(props: SettingRowProps) {
       <SettingRowEditor
         key={`${props.settingKey}:${props.value}`}
         {...props}
-        onCommit={(next) => void field.save(next)}
+        onCommit={field.save}
         status={(
           <SaveStatus
             saving={Boolean(props.saving[props.settingKey])}
@@ -464,7 +467,7 @@ function SettingRowEditor({
   short,
   onCommit,
   status,
-}: SettingRowProps & { onCommit: (next: string) => void; status: ReactNode }) {
+}: SettingRowProps & { onCommit: (next: string) => Promise<void>; status: ReactNode }) {
   const readOnly = useContext(SettingsReadOnly)
   const { text, inputProps } = useCommittedText(value, onCommit)
 

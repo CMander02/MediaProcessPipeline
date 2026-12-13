@@ -38,6 +38,8 @@ export function ProviderModelItem({
 }) {
   const modelType = normalizeProviderModelType(model.model_type)
   const name = model.display_name || model.model_id
+  const effort = String(model.default_params?.reasoning_effort ?? "")
+  const levels = model.reasoning_levels ?? ["low", "medium", "high", "xhigh"]
   // The type tag already says "llm", "vlm"…, so only the extra capabilities get their own tags.
   const tags = getModelCapabilities(model).filter((capability) => capability !== modelType)
   return (
@@ -54,14 +56,30 @@ export function ProviderModelItem({
           <p className="truncate text-sm font-medium text-foreground" title={name}>{name}</p>
           {name !== model.model_id && <p className="truncate font-mono text-xs text-muted-foreground">{model.model_id}</p>}
         </div>
-        <div className="flex min-w-0 max-w-[40%] flex-wrap justify-end gap-1">
+        {provider.provider_type === "codex_oauth" && (levels.length > 0 || effort) ? (
+          <OptionSelect
+            aria-label={`${name} 推理强度`}
+            value={effort}
+            className="w-32 shrink-0"
+            onValueChange={(value) => {
+              const params = { ...model.default_params }
+              if (value) params.reasoning_effort = value
+              else delete params.reasoning_effort
+              onUpdateModel(provider.id, model.model_id, { default_params: params })
+            }}
+          >
+            <option value="">默认强度</option>
+            {Array.from(new Set([...levels, effort].filter(Boolean))).map((level) =>
+              <option key={level} value={level}>{`推理 · ${level}`}</option>)}
+          </OptionSelect>
+        ) : <div className="flex min-w-0 max-w-[40%] flex-wrap justify-end gap-1">
           <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
             {SERVICE_MODEL_TYPES.find((type) => type.value === modelType)?.label ?? modelType}
           </span>
           {tags.map((tag) => (
             <span key={tag} className="rounded border border-border px-1.5 py-0.5 text-xs text-muted-foreground">{tag}</span>
           ))}
-        </div>
+        </div>}
         <Button
           type="button"
           variant="ghost"

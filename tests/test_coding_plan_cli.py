@@ -86,6 +86,37 @@ async def test_agy_explicit_model_uses_cli_display_name_without_fallback(monkeyp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fallback", [False, True])
+async def test_refresh_codex_model_catalog_and_cache_fallback(tmp_path, monkeypatch, fallback):
+    calls = []
+
+    async def status(*args, **kwargs):
+        return {"installed": True, "authenticated": True, "current_model": "gpt-test", "executable": "codex"}
+
+    async def fake_run(command, **kwargs):
+        calls.append(command)
+        if fallback:
+            raise TimeoutError
+        return 0, json.dumps({"models": [
+            {"slug": "gpt-test", "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"}]},
+            {"slug": "hidden-model", "visibility": "hide"},
+        ]}), ""
+
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    (tmp_path / "models_cache.json").write_text('{"models":[{"slug":"cached"}]}', encoding="utf8")
+    monkeypatch.setattr(coding_plan_cli, "coding_plan_status", status)
+    monkeypatch.setattr(coding_plan_cli, "_run_cli", fake_run)
+    response = await coding_plan_cli.refresh_codex_models()
+
+    assert calls == [["codex", "debug", "models"]]
+    assert response["catalog_source"] == ("codex_cache" if fallback else "codex_cli")
+    assert [m["id"] for m in response["data"]] == ["default", "cached" if fallback else "gpt-test"]
+    assert not response["data"][0].get("cli_model_name")
+    if not fallback:
+        assert response["data"][1]["reasoning_levels"] == ["low", "high"]
+
+
+@pytest.mark.asyncio
 async def test_codex_call_reads_long_request_in_ephemeral_session(monkeypatch):
     captured: dict[str, object] = {}
     prompt = '中文字幕🎬 "引号" & <正文>\n' * 10_000

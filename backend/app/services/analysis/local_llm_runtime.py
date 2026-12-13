@@ -208,10 +208,11 @@ class LocalLlamaCppRuntime:
             return int(sock.getsockname()[1])
 
     def _wait_until_ready(self, timeout_sec: float) -> None:
-        deadline = time.monotonic() + timeout_sec
         last_error = "Health check did not run before the startup deadline"
         # Loopback traffic must bypass Windows/system proxies as well as env proxies.
         with httpx.Client(timeout=2, trust_env=False) as client:
+            # On a cold Windows install, creating the client can take longer than a short probe.
+            deadline = time.monotonic() + timeout_sec
             while time.monotonic() < deadline:
                 if self._process and (code := self._process.poll()) is not None:
                     raise LocalLlamaCppStartupError(

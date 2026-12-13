@@ -31,7 +31,7 @@ describe("source overview", () => {
     const list = screen.getByRole("list", { name: "来源状态" })
     expect(within(list).getAllByRole("listitem")).toHaveLength(6)
     expect(stateOf("哔哩哔哩")).toBe("3 天后过期")
-    expect(stateOf("YouTube")).toBe("已配置 cookies")
+    expect(stateOf("YouTube")).toBe("登录来源待检测")
     expect(stateOf("X")).toBe("未登录 · 长文需要")
     expect(stateOf("小宇宙")).toBe("无需登录")
     expect(stateOf("小红书")).toBe("已保存会话")
@@ -49,7 +49,7 @@ describe("source overview", () => {
     tiles(null)
     expect(stateOf("哔哩哔哩")).toBe("检测中…")
     expect(stateOf("X")).toBe("检测中…")
-    expect(stateOf("YouTube")).toBe("未提供 cookies")
+    expect(stateOf("YouTube")).toBe("匿名访问")
     cleanup()
 
     tiles({ logged_in: false, expires: "2026-09-01T00:00:00+00:00", message: "Cookie 已过期" })
@@ -66,14 +66,19 @@ describe("source overview", () => {
 })
 
 describe("source sidebar status", () => {
-  it("uses neutral for missing credentials, green for configured accounts and amber for expired credentials", () => {
+  it("distinguishes an untested source, successful caption access and rate limiting", () => {
     const base = { bilibili: { logged_in: false }, twitter: null, xiaohongshu: null }
     const { rerender } = render(<SourceStatusDot {...base} settings={settings({})} />)
     expect(screen.getByRole("img", { name: "未检测到已配置的平台凭据" })).toHaveClass("bg-muted-foreground/40")
     const configured = settings({ youtube_cookies_browser: "firefox" })
     rerender(<SourceStatusDot {...base} settings={configured} />)
-    expect(screen.getByRole("img", { name: "有平台已登录或已配置" })).toHaveClass("bg-emerald-500")
+    expect(screen.getByRole("img", { name: "YouTube 登录来源待检测" })).toHaveClass("bg-muted-foreground/40")
+    const checked = { version: "2026.12.12", remote: false, login: "recognized", video: "ok", captions: "ok" } as const
+    rerender(<SourceStatusDot {...base} settings={configured} youtube={checked} />)
+    expect(screen.getByRole("img", { name: "有平台可用或已配置" })).toHaveClass("bg-emerald-500")
+    rerender(<SourceStatusDot {...base} settings={configured} youtube={{ ...checked, captions: "rate_limited" }} />)
+    expect(screen.getByRole("img", { name: "部分来源需要检查" })).toHaveClass("bg-amber-500")
     rerender(<SourceStatusDot {...base} settings={configured} bilibili={{ logged_in: false, message: "已过期" }} />)
-    expect(screen.getByRole("img", { name: "存在即将过期或失效的凭据" })).toHaveClass("bg-amber-500")
+    expect(screen.getByRole("img", { name: "部分来源需要检查" })).toHaveClass("bg-amber-500")
   })
 })

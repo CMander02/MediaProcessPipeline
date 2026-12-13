@@ -48,17 +48,22 @@ def parse_srt(path_or_content: str | Path) -> list[dict]:
     Accepts either a file path or raw SRT content string.
     """
     p = Path(path_or_content)
-    if p.exists():
-        content = p.read_text(encoding="utf-8")
+    if isinstance(path_or_content, Path) or ("\n" not in path_or_content and "-->" not in path_or_content and p.is_file()):
+        content = p.read_text(encoding="utf-8-sig")
     else:
         content = str(path_or_content)
+    return _parse_srt_text(content)
 
+
+def _parse_srt_text(content: str, *, webvtt: bool = False) -> list[dict]:
     segments = []
-    blocks = re.split(r"\n\n+", content.strip())
+    previous_line = ""
+    previous_end = -1
+    blocks = re.split(r"\n\s*\n", content.strip())
 
     for block in blocks:
         lines = block.strip().split("\n")
-        if len(lines) < 2:
+        if len(lines) < 2 or (webvtt and lines[0].split(" ", 1)[0] in {"NOTE", "STYLE", "REGION"}):
             continue
 
         # Find the timestamp line
@@ -85,9 +90,22 @@ def parse_srt(path_or_content: str | Path) -> list[dict]:
         start_ms = int(g[0]) * 3600000 + int(g[1]) * 60000 + int(g[2]) * 1000 + int(g[3])
         end_ms = int(g[4]) * 3600000 + int(g[5]) * 60000 + int(g[6]) * 1000 + int(g[7])
 
-        text = " ".join(text_lines).strip()
-        # Remove HTML tags if present
-        text = re.sub(r"<[^>]+>", "", text)
+        if webvtt:
+            # YouTube rolls the last displayed line into the next timed cue.
+            # Keep intentional repetitions in ordinary VTT and SRT files.
+            rolling = "align:start position:0%" in ts_line or any(
+                re.search(r"<\d{2}:\d{2}[:.]", line) for line in text_lines
+            )
+            text_lines = [
+                re.sub(r"^<v(?:\.[^ >]+)* ([^>]+)>\s*", r"[\1] ", line)
+                for line in text_lines
+            ]
+            if rolling:
+                clean = [re.sub(r"<[^>]+>", "", line).strip() for line in text_lines]
+                if previous_end <= start_ms <= previous_end + 20 and clean[0] == previous_line:
+                    text_lines = text_lines[1:]
+                previous_line, previous_end = clean[-1], end_ms
+        text = re.sub(r"<[^>]+>", "", " ".join(text_lines)).strip()
         if text:
             segments.append({"start_ms": start_ms, "end_ms": end_ms, "text": text})
 
@@ -96,10 +114,12 @@ def parse_srt(path_or_content: str | Path) -> list[dict]:
 
 def parse_vtt(path: str | Path) -> list[dict]:
     """Parse WebVTT subtitle into segments (similar to SRT but with header)."""
-    content = Path(path).read_text(encoding="utf-8")
+    content = Path(path).read_text(encoding="utf-8-sig")
     # Remove WebVTT header
     content = re.sub(r"^WEBVTT.*?\n\n", "", content, flags=re.DOTALL)
-    return parse_srt(content)
+    # WebVTT permits omission of the hour for timestamps under one hour.
+    content = re.sub(r"(?m)(^|-->\s+)(\d{2}:\d{2}\.\d{3})", r"\g<1>00:\2", content)
+    return _parse_srt_text(content, webvtt=True)
 
 
 def parse_subtitle_file(path: str, fmt: str) -> list[dict]:
@@ -107,7 +127,7 @@ def parse_subtitle_file(path: str, fmt: str) -> list[dict]:
     if fmt == "json3":
         return parse_json3(path)
     elif fmt == "srt":
-        return parse_srt(path)
+        return parse_srt(Path(path))
     elif fmt == "vtt":
         return parse_vtt(path)
     else:

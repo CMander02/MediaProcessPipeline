@@ -43,6 +43,9 @@ export function asrBindingValue(settings: Settings, binding: RuntimeModelBinding
   if (provider === "llama_cpp") {
     return bindingValue(binding, "llama_cpp", settings.llama_asr_model_path, "")
   }
+  if (provider === "groq") {
+    return bindingValue(binding, "groq", settings.groq_asr_model, "whisper-large-v3-turbo")
+  }
   if (provider === "siliconflow") {
     return bindingValue(binding, "siliconflow", settings.siliconflow_asr_model, "FunAudioLLM/SenseVoiceSmall")
   }
@@ -81,7 +84,7 @@ function selectableProviderModels(provider: ProviderConfig, capability: string):
 
   return models.filter((model) => {
     const cliModelName = String(model.cli_model_name || "").trim()
-    if (hasConcreteModel && model.model_id === "default" && !cliModelName) return false
+    if (hasConcreteModel && model.model_id === "default" && !cliModelName && provider.provider_type !== "codex_oauth") return false
 
     const identity = oauthProvider
       ? (cliModelName || model.model_id || model.display_name || "").trim().toLowerCase()
@@ -98,7 +101,10 @@ export function buildProviderModelOptions(settings: Settings, capability: string
     if (provider.enabled === false) return []
     return selectableProviderModels(provider, capability).map((model) => ({
       value: modelValue(provider.id, model.model_id),
-      label: `${model.display_name || model.model_id} · ${provider.name || provider.id}`,
+      label: [model.display_name || model.model_id,
+        provider.provider_type === "codex_oauth" && model.default_params?.reasoning_effort,
+        provider.name || provider.id,
+      ].filter(Boolean).join(" · "),
     }))
   })
   if (capability === "asr") {
@@ -154,6 +160,7 @@ function fallbackProvidersFromLegacy(settings: Settings): ProviderConfig[] {
   const providers = [
     createProvider("deepseek", []),
     createProvider("siliconflow", []),
+    createProvider("groq", []),
     createProvider("custom", []),
   ]
   const legacyProviders = providers.map((provider) => {
@@ -168,12 +175,21 @@ function fallbackProvidersFromLegacy(settings: Settings): ProviderConfig[] {
         ].filter(Boolean) as ProviderModelRecord[],
       })
     }
+    if (provider.id === "groq") {
+      return normalizeProvider({
+        ...provider,
+        api_base: String(settings.groq_api_base ?? provider.api_base),
+        api_key: String(settings.groq_api_key ?? ""),
+      })
+    }
     if (provider.id === "siliconflow") {
       const models = serviceModels
         .filter((model) => model.connection_id === "siliconflow-asr")
         .map((model) => serviceModelToProviderModel(provider.id, model))
-      if (String(settings.siliconflow_asr_model ?? "")) {
-        models.push(providerModel(provider.id, settings.siliconflow_asr_model, "asr") as ProviderModelRecord)
+      models.push(...getProviderModels(provider).filter((item) => !models.some((model) => model.model_id === item.model_id)))
+      const preferred = String(settings.siliconflow_asr_model ?? "")
+      if (preferred && !models.some((item) => item.model_id === preferred)) {
+        models.push(providerModel(provider.id, preferred, "asr") as ProviderModelRecord)
       }
       return normalizeProvider({
         ...provider,
@@ -214,6 +230,14 @@ export function createProvider(type: string, existing: ProviderConfig[]): Provid
       ].filter(Boolean) as ProviderModelRecord[],
     })
   }
+  if (type === "groq" && !taken.has("groq")) {
+    return normalizeProvider({
+      id: "groq", name: "Groq", provider_type: "openai_compatible",
+      api_base: "https://api.groq.com/openai/v1", api_key: "", enabled: true,
+      models: ["whisper-large-v3-turbo", "whisper-large-v3"].map((id) =>
+        providerModel("groq", id, "asr") as ProviderModelRecord),
+    })
+  }
   if (type === "siliconflow" && !taken.has("siliconflow")) {
     return normalizeProvider({
       id: "siliconflow",
@@ -242,7 +266,7 @@ export function createProvider(type: string, existing: ProviderConfig[]): Provid
       models: [{
         id: "codex-oauth:default",
         model_id: "default",
-        display_name: "CLI 当前默认模型",
+        display_name: "跟随 Codex 默认模型",
         model_type: "llm",
         enabled: true,
         capabilities: ["llm", "chat", "json", "reasoning"],
@@ -434,6 +458,11 @@ export function providerTypeLabel(provider: ProviderConfig): string {
 export function isOAuthProvider(provider: ProviderConfig): boolean {
   const oauthTypes = ["codex_oauth", "agy_oauth", "kimi_oauth", "qoder_oauth"]
   return oauthTypes.includes(String(provider.provider_type || ""))
+}
+
+export function missingProviderKey(provider: ProviderConfig): boolean {
+  return !isOAuthProvider(provider) && !provider.api_key?.trim()
+    && ["groq", "siliconflow", "deepseek", "openai", "anthropic"].includes(provider.id)
 }
 
 export function oauthSessionNote(provider: ProviderConfig): string {

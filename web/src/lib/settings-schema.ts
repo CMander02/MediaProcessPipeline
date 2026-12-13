@@ -2,7 +2,7 @@ export const DEEPSEEK_STAGES = ["analyze", "polish", "summary", "mindmap"] as co
 
 export type DeepSeekStage = (typeof DEEPSEEK_STAGES)[number]
 export type LlmProvider = "local" | "deepseek" | "custom" | "anthropic" | "openai"
-export type AsrProvider = "moss_cpp" | "llama_cpp" | "sherpa_onnx" | "siliconflow"
+export type AsrProvider = "moss_cpp" | "llama_cpp" | "sherpa_onnx" | "siliconflow" | "groq"
 export type AudioProcessingFlow = "asr" | "moss"
 export type DeviceValue = "auto" | "gpu" | "cpu" | "cuda" | "mps" | "metal"
 export type RemoteOfflinePolicy = "fallback_server" | "wait" | "fallback_any_online"
@@ -42,6 +42,7 @@ export interface ProviderModelRecord {
   endpoint_path?: string
   default_params?: Record<string, unknown>
   cli_model_name?: string
+  reasoning_levels?: string[]
   [key: string]: unknown
 }
 
@@ -78,6 +79,8 @@ export interface RuntimeModelBinding {
 
 export interface RuntimeSettings {
   pipeline_workflow?: import("./workflow").WorkflowConfig | null
+  force_asr?: boolean
+  subtitle_text_only?: boolean
   llm_provider?: LlmProvider | string
   asr_provider?: AsrProvider | string
   audio_processing_flow?: AudioProcessingFlow | string
@@ -152,6 +155,14 @@ export interface RuntimeSettings {
   moss_cpp_chunk_duration_sec?: number
   moss_cpp_chunk_overlap_sec?: number
   moss_cpp_timeout_sec?: number
+  groq_api_base?: string
+  groq_api_key?: string
+  groq_asr_model?: string
+  groq_asr_language?: string
+  groq_asr_max_chunk_sec?: number
+  groq_asr_timeout_sec?: number
+  siliconflow_asr_max_chunk_sec?: number
+  siliconflow_asr_timeout_sec?: number
   siliconflow_api_base?: string
   siliconflow_api_key?: string
   siliconflow_asr_model?: string
@@ -218,6 +229,7 @@ export const SECRET_SETTING_KEYS = [
   "hf_token",
   "hf_proxy",
   "siliconflow_api_key",
+  "groq_api_key",
   "bilibili_sessdata",
   "bilibili_bili_jct",
   "bilibili_dede_user_id",

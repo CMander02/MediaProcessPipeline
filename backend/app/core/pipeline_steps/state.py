@@ -105,6 +105,8 @@ async def _update_step_progress(
     total_steps = len(public_step_ids)
     completed_count = len(public_step_ids.intersection(task.completed_steps))
     task.progress = min(1.0, (completed_count + normalized) / total_steps) if total_steps else 0.0
+    if step == PipelineStep.SPEAKER_REVIEW and task.options.get("speaker_repair", {}).get("status") == "running":
+        task.progress = normalized
     task.updated_at = datetime.now()
 
     log_event(
@@ -314,20 +316,20 @@ async def _update_flow_from_metadata(
 
 def _select_asr_provider_for_fallback(task: Task) -> tuple[str | None, str, bool]:
     """Choose the ASR provider when URL media enters API fallback."""
-    from app.core.model_router import resolve_asr_binding
+    from app.core.model_router import LOCAL_ASR_PROVIDERS, resolve_asr_binding
 
     rt = get_runtime_settings()
     explicit = str(task.options.get("asr_provider") or "").strip()
     if explicit:
-        return explicit, "task_option", explicit == "siliconflow"
+        return explicit, "task_option", explicit not in LOCAL_ASR_PROVIDERS
 
     if rt.audio_processing_flow == "moss":
         return "moss_cpp", "audio_processing_flow", False
 
     try:
         runtime_binding = resolve_asr_binding(rt)
-        if runtime_binding.provider == "siliconflow" and runtime_binding.configured:
-            return "siliconflow", "runtime_api_provider", True
+        if runtime_binding.provider not in LOCAL_ASR_PROVIDERS:
+            return runtime_binding.provider, "runtime_api_provider", True
     except Exception as exc:
         log_event(logger, logging.DEBUG, "asr.runtime_provider.resolve_failed", error=exc)
 
@@ -355,6 +357,9 @@ async def _update_step(
         (s["name"] for s in PIPELINE_STEPS if s["id"] == step),
         str(step),
     )
+    if step == PipelineStep.ANALYZE and (task.result or {}).get("_checkpoint_rerun_from") == "summary":
+        skipped = False
+        task.message = "摘要已更新" if completed else "正在使用现有字幕重写摘要"
     if completed and step not in task.completed_steps:
         task.completed_steps.append(step)
     if skipped:

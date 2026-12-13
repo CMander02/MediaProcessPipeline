@@ -15,6 +15,7 @@ export interface SharedSettingsProps {
 export interface PurposeModelBindingsProps {
   settings: Settings
   updateSetting: UpdateSetting
+  updateSettings: RegistrySettingsProps["updateSettings"]
 }
 
 export interface ModelBindingOption {
@@ -34,6 +35,7 @@ export interface RegistrySettingsProps extends SharedSettingsProps {
   visibleLlmProvider: string
   updateSettings: (change: (settings: Settings) => Record<string, unknown>) => Promise<boolean>
   preferredProviderId?: string
+  onModelsSynced: (provider: import("@/lib/settings-schema").ProviderConfig) => void
 }
 
 export interface LocalModelSettingsProps extends SharedSettingsProps {

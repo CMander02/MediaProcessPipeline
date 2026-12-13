@@ -1012,3 +1012,213 @@ def test_provider_login_verifies_daemon_and_syncs(
     remote = invoke("--json", "--server", "https://remote.example", "provider", "login", "oauth")
     assert data(remote)["authenticated"]
     assert calls == [("status", "oauth"), ("sync", "oauth")]
+
+
+@pytest.mark.parametrize("checkpoint", ["transcript_polished.srt", "transcript.srt", "subtitles/zh.srt"])
+def test_summary_only_rerun_preserves_other_files_and_uses_latest_cues(
+    workspace, monkeypatch, checkpoint,
+):
+    from app.core.pipeline_steps import summary as step
+    from app.services import analysis
+    from app.core import media_retention
+
+    record, directory = make_task(workspace, options={"workflow": {"summary": False}})
+    record.result["archive"] = {"files": {"video": "retain.mp4"}}
+    record.result["analysis"] = {"keywords": ["test"]}
+    store = database.get_task_store()
+    store.save(record)
+    (directory / checkpoint).parent.mkdir(exist_ok=True)
+    untouched = {checkpoint: RAW, "detail.md": "user edits", "mindmap.md": "keep",
+                 "source_context.json": "{}", "analysis.json": '{"language":"zh-Hans-en"}'}
+    for name, text in untouched.items():
+        (directory / name).write_text(text, encoding="utf-8")
+    (directory / "summary.md").write_text("old", encoding="utf-8")
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail("Summary-only mode ran an unrelated stage")
+
+    async def summarize(text, *, source_context, user_language):
+        assert text == "A transcript that survives the rerun."
+        assert source_context["summary_focus"] == "写出结论与限制"
+        assert user_language == "Simplified Chinese"
+        return {"tldr": "新的摘要", "key_facts": ["真实信息"]}
+
+    for name in ("prepare_download", "transcribe", "_prepare_source_context", "postprocess"):
+        monkeypatch.setattr(pipeline, name, forbidden)
+    monkeypatch.setattr(analysis, "summarize_text", summarize)
+    monkeypatch.setattr(step, "_schedule_kb_index", lambda *args: None)
+    monkeypatch.setattr(media_retention, "cleanup_completed_task", lambda *args: pytest.fail("cleanup"))
+    with api_for(task_routes.router) as api:
+        url = f"/api/tasks/{record.id}/checkpoint-rerun"
+        assert api.post(url, json={"summary_focus": "abc"}).status_code == 400
+        assert api.post(url, json={"from_step": "summary", "summary_focus": "a" * 601}).status_code == 422
+        res = api.post(url, json={"from_step": "summary", "summary_focus": " 写出结论与限制 "})
+        assert res.status_code == 200, res.text
+    assert (directory / "summary.md").read_text() == "old"
+    asyncio.run(pipeline.process_task(record.id))
+    updated = store.get(record.id)
+    assert updated.status == TaskStatus.COMPLETED, updated.error
+    assert updated.result["archive"]["files"]["video"] == "retain.mp4"
+    assert updated.result["analysis"] == {"keywords": ["test"]}
+    assert "_summary_focus" not in updated.result
+    assert "_checkpoint_rerun_from" not in updated.result
+    for name, text in untouched.items():
+        assert (directory / name).read_text(encoding="utf-8") == text
+    for name in ("summary.md", "summary.json"):
+        content = (directory / name).read_text(encoding="utf-8")
+        assert "新的摘要" in content
+        assert store.get_artifact(record.id, name)["content"] == content
+
+
+@pytest.mark.parametrize("failure", ["model", "empty", "edited", "sqlite"])
+def test_summary_only_never_overwrites_on_failure_or_concurrent_edit(workspace, monkeypatch, failure):
+    from app.services import analysis
+
+    record, directory = make_task(workspace)
+    store = database.get_task_store()
+    original = {"summary.md": "old", "summary.json": '{"tldr":"old"}'}
+    (directory / "transcript.srt").write_text(RAW, encoding="utf-8")
+    for name, content in original.items():
+        store.save_artifact(record.id, name, content)
+        (directory / name).write_text(content, encoding="utf-8")
+
+    async def summarize(*args, **kwargs):
+        if failure == "model":
+            raise RuntimeError("unavailable")
+        if failure == "edited":
+            (directory / "transcript.srt").write_text(RAW + "edited", encoding="utf-8")
+        return {"tldr": "" if failure == "empty" else "would replace"}
+
+    def fail_save(*args, **kwargs):
+        raise OSError("cannot commit")
+
+    monkeypatch.setattr(analysis, "summarize_text", summarize)
+    assert asyncio.run(queue.get_task_queue().rerun_from_checkpoint(record.id, from_step="summary"))
+    if failure == "sqlite":
+        monkeypatch.setattr(store, "save_artifacts", fail_save)
+    with pytest.raises((ValueError, OSError, RuntimeError)):
+        asyncio.run(pipeline.run_pipeline(store.get(record.id)))
+    for name, content in original.items():
+        assert (directory / name).read_text(encoding="utf-8") == content
+        assert store.get_artifact(record.id, name)["content"] == content
+
+
+@pytest.mark.parametrize("provider", ["groq", "siliconflow"])
+def test_cloud_preset_previews_minimal_server_workflow(provider):
+    from app.core.workflow import WorkflowConfig
+
+    updates = data(invoke("--json", "config", "preset", provider + "-api", "--dry-run"))["updates"]
+    assert updates["asr_provider"] == provider
+    assert updates["audio_processing_flow"] == "asr"
+    assert updates["enable_diarization"] is False and updates["enable_voiceprint"] is False
+    assert updates["force_asr"] is False
+    assert updates["subtitle_text_only"] is True
+    workflow = WorkflowConfig.model_validate(updates["pipeline_workflow"])
+    assert [key for key, value in workflow.model_dump().items() if value] == ["summary"]
+
+
+@pytest.mark.parametrize("with_map", [False, True])
+def test_rewrite_summary_tracks_remaining_speaker_changes(workspace, monkeypatch, with_map):
+    from app.core.pipeline_steps import summary as step
+    from app.services import analysis
+
+    record, directory = make_task(workspace)
+    (directory / "transcript.srt").write_text(RAW, encoding="utf-8")
+    if with_map:
+        (directory / "mindmap.md").write_text("keep")
+    path = directory / "metadata.json"
+    original = json.loads(path.read_text(encoding="utf-8"))
+    original.update(extra={"speaker_revision": 3, "derived_content_stale": True, "custom": "keep"})
+    path.write_text(json.dumps(original), encoding="utf-8")
+
+    async def summarize(*args, **kwargs):
+        return {"tldr": "新摘要"}
+
+    monkeypatch.setattr(analysis, "summarize_text", summarize)
+    monkeypatch.setattr(step, "_schedule_kb_index", lambda *args: None)
+    assert asyncio.run(queue.get_task_queue().rerun_from_checkpoint(record.id, from_step="summary"))
+    asyncio.run(pipeline.process_task(record.id))
+    updated = database.get_task_store().get(record.id)
+    assert updated.status == TaskStatus.COMPLETED, updated.error
+    extra = json.loads(path.read_text(encoding="utf-8"))["extra"]
+    assert extra == updated.result["metadata"]["extra"]
+    assert extra["custom"] == "keep"
+    assert extra["summary_speaker_revision"] == 3
+    assert bool(extra.get("derived_content_stale")) == with_map
+
+
+@pytest.mark.parametrize("action", ["cancel", "pause_cancel", "fail", "cancel_running"])
+def test_summary_edit_keeps_a_finished_archive_usable(workspace, monkeypatch, action):
+    from app.services import analysis
+
+    flow = {"status": "completed", "label": "原始流程", "steps": [{"id": "archive"}]}
+    record, directory = make_task(workspace, flow=flow, completed_steps=["transcribe", "archive"])
+    (directory / "transcript.srt").write_text(RAW, encoding="utf-8")
+    (directory / "summary.md").write_text("old", encoding="utf-8")
+    old_metadata = (directory / "metadata.json").read_text(encoding="utf-8")
+    worker = queue.get_task_queue()
+    store = database.get_task_store()
+
+    async def exercise():
+        entered = asyncio.Event()
+
+        async def summarize(*args, **kwargs):
+            entered.set()
+            if action == "cancel_running":
+                await asyncio.Event().wait()
+            raise RuntimeError("summary service unavailable")
+
+        monkeypatch.setattr(analysis, "summarize_text", summarize)
+        assert await worker.rerun_from_checkpoint(record.id, from_step="summary", summary_focus="比较不同意见")
+        assert store.get(record.id).status == TaskStatus.QUEUED
+        if action == "fail":
+            await pipeline.process_task(record.id)
+        elif action == "cancel_running":
+            run = asyncio.create_task(pipeline.process_task(record.id))
+            worker._running_tasks[record.id] = run
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            assert await worker.cancel(record.id)
+            with pytest.raises(asyncio.CancelledError):
+                await run
+            worker._running_tasks.pop(record.id)
+        else:
+            if action == "pause_cancel":
+                assert await worker.pause(record.id)
+                assert store.get(record.id).status == TaskStatus.PAUSED
+            assert await worker.cancel(record.id)
+
+    asyncio.run(exercise())
+    updated = store.get(record.id)
+    assert updated.status == TaskStatus.COMPLETED
+    assert updated.error is None
+    assert updated.flow == flow and updated.completed_steps == record.completed_steps
+    assert updated.result["summary_rewrite"] == (
+        {"status": "failed", "error": "summary service unavailable"} if action == "fail"
+        else {"status": "cancelled"}
+    )
+    assert not {"_summary_origin", "_summary_focus", "_checkpoint_rerun_from"}.intersection(updated.result)
+    assert (directory / "summary.md").read_text(encoding="utf-8") == "old"
+    assert (directory / "metadata.json").read_text(encoding="utf-8") == old_metadata
+    assert asyncio.run(worker.rerun_from_checkpoint(record.id, from_step="summary"))
+    assert "summary_rewrite" not in store.get(record.id).result
+
+
+@pytest.mark.parametrize("status", ["failed", "cancelled"])
+def test_cli_summary_wait_reports_edit_outcome_even_when_archive_is_complete(monkeypatch, status):
+    task_id = str(uuid4())
+
+    class Api:
+        def get_task(self, ref):
+            return {"id": task_id, "status": "completed", "result": {"summary_rewrite": {"status": status}}}
+
+        def checkpoint_rerun(self, ref, **kwargs):
+            assert kwargs == {"from_step": "summary"}
+            return {"task_id": task_id}
+
+        def stream_task_events(self, ref):
+            yield {"type": "completed"}
+
+    monkeypatch.setattr(task, "client", Api)
+    result = invoke("--json", "task", "rerun", task_id, "--from", "summary", "--wait")
+    assert result.exit_code == 1
+    assert "summary_rewrite_" + status in result.stdout

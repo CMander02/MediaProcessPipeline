@@ -82,6 +82,31 @@ def _client(tmp_path: Path, monkeypatch) -> tuple[TestClient, FakeQueue]:
     return TestClient(app), fake_queue
 
 
+def test_stage_standalone_subtitle_validates_before_submit(tmp_path, monkeypatch):
+    client, queue = _client(tmp_path, monkeypatch)
+    url = "/api/pipeline/stage"
+    valid = b"WEBVTT\n\n00:52.000 --> 00:56.000\nGood afternoon, everyone.\n"
+    response = client.post(url, files={"file": ("demo.vtt", valid, "text/vtt")})
+    assert response.status_code == 200
+    data = response.json()
+    assert data["media_type"] == "subtitle"
+    assert Path(data["path"]).read_bytes() == valid
+    task = client.post("/api/tasks", json={
+        "task_type": "pipeline", "source": data["path"], "options": {"force_asr": True},
+    })
+    assert task.status_code == 200
+    assert task.json()["flow"]["id"] == "local_subtitle"
+    for invalid in (b"", b"WEBVTT\n\n" + data["path"].encode(), valid.replace(b"56.", b"45.")):
+        response = client.post(url, files={"file": ("invalid.vtt", invalid, "text/vtt")})
+        assert response.status_code == 422
+        assert "SRT" in response.json()["detail"]
+    monkeypatch.setattr(pipeline, "_MAX_SUBTITLE_BYTES", len(valid) - 1)
+    assert client.post(url, files={"file": ("large.vtt", valid)}).status_code == 413
+    assert not list(tmp_path.rglob("invalid.vtt"))
+    assert not list(tmp_path.rglob("large.vtt"))
+    assert len(queue.submitted) == 1
+
+
 def test_backend_api_smoke_triggers_core_boundaries(tmp_path, monkeypatch):
     client, queue = _client(tmp_path, monkeypatch)
 

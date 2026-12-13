@@ -498,8 +498,8 @@ export function MindmapViewer({ markdown, fillContainer, title, onFitReady, chap
   )
 
   const MarkdownPane = (
-    <ScrollArea className="h-full w-full">
-      <article className="prose prose-sm dark:prose-invert mx-auto max-w-[76ch] px-4 pb-3 pt-11">
+    <ScrollArea className="@container h-full min-w-0 w-full [&_[data-slot=scroll-area-viewport]>div]:!block">
+      <article className="prose prose-sm dark:prose-invert w-full min-w-0 max-w-none px-[clamp(1rem,2.5cqw,2.5rem)] pb-3 pt-11 [overflow-wrap:anywhere] [&_pre]:overflow-x-auto">
         <MarkdownRenderer>{readingMarkdown}</MarkdownRenderer>
       </article>
     </ScrollArea>

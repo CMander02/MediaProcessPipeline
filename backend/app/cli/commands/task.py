@@ -28,6 +28,7 @@ class RerunStep(str, Enum):
     speaker_review = "speaker_review"
     polish = "polish"
     analyze = "analyze"
+    summary = "summary"
 
 
 class DeletableStatus(str, Enum):
@@ -324,9 +325,12 @@ def rerun(
     checkpoint: bool = typer.Option(False, "--checkpoint", help="在原任务上复用 checkpoint"),
     full: bool = typer.Option(False, "--full", help="在原文件夹完整运行"),
     from_step: Optional[RerunStep] = typer.Option(None, "--from"),
+    focus: Optional[str] = typer.Option(None, "--focus", help="仅用于 --from summary，指定摘要侧重点"),
     wait: bool = typer.Option(False, "--wait"),
 ):
     """在原文件夹执行 checkpoint 重跑或完整重跑。"""
+    if focus is not None and from_step != RerunStep.summary:
+        emit_error("invalid_options", "--focus requires --from summary.", exit_code=2)
     if full and (checkpoint or from_step):
         emit_error(
             "invalid_options", "--full cannot be combined with --checkpoint or --from.", exit_code=2
@@ -336,11 +340,12 @@ def rerun(
     if full:
         result = api_call(lambda: api.full_rerun_task(task_id))
     elif from_step:
-        result = api_call(lambda: api.checkpoint_rerun(task_id, from_step=from_step.value))
+        options = {"summary_focus": focus} if focus is not None else {}
+        result = api_call(lambda: api.checkpoint_rerun(task_id, from_step=from_step.value, **options))
     else:
         result = api_call(lambda: api.checkpoint_rerun_task(task_id))
     rerun_id = task_id
-    if wait and get_cli_context().output_mode == "json":
+    if wait and (get_cli_context().output_mode == "json" or from_step == RerunStep.summary):
         try:
             for event in api.stream_task_events(rerun_id):
                 if event.get("type") in {"completed", "failed", "cancelled", "deleted"}:
@@ -350,6 +355,14 @@ def rerun(
         except KeyboardInterrupt:
             raise typer.Exit(130)
         final = api_call(lambda: api.get_task(rerun_id))
+        if from_step == RerunStep.summary:
+            rewrite = (final.get("result") or {}).get("summary_rewrite") or {}
+            if rewrite.get("status") in {"failed", "cancelled"}:
+                emit_error(
+                    "summary_rewrite_" + rewrite["status"],
+                    rewrite.get("error") or final.get("message") or "摘要未更新",
+                    detail={"task_id": rerun_id, "archive": final.get("status")}, exit_code=1,
+                )
         emit(final, text=_task_text(final))
         if final.get("status") != "completed":
             raise typer.Exit(1)

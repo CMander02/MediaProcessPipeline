@@ -80,6 +80,59 @@ describe("global search", () => {
     expect(screen.getByText("再输入一个字，同时搜索字幕内容")).toBeTruthy()
   })
 
+  it("opens with Ctrl+F, keeps the input selected and respects local editing", async () => {
+    render(<><textarea aria-label="编辑笔记" /><CommandSearch /></>)
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "编辑笔记" }), { key: "f", ctrlKey: true })
+    expect(screen.queryByRole("dialog")).toBeNull()
+    fireEvent.keyDown(window, { key: "f", ctrlKey: true })
+    const input = await screen.findByRole<HTMLInputElement>("combobox", { name: "搜索" })
+    fireEvent.change(input, { target: { value: "默认流程" } })
+    fireEvent.keyDown(input, { key: "f", metaKey: true })
+    expect(input.selectionStart).toBe(0)
+    expect(input.selectionEnd).toBe(4)
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true })
+    expect(mocks.navigate).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: "Enter" })
+    expect(mocks.navigate).toHaveBeenCalledWith("#/settings?group=pipeline&section=workflow")
+  })
+
+  it("runs scoped commands without searching the library or reporting a false empty result", async () => {
+    render(<CommandSearch />)
+    act(() => openSearch())
+    fireEvent.click(await screen.findByRole("button", { name: "操作" }))
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "油管" } })
+    await new Promise((resolve) => window.setTimeout(resolve, 250))
+    expect(screen.getByRole("option", { name: "YouTube 字幕与登录" })).toBeTruthy()
+    expect(screen.queryByText(/没有找到/)).toBeNull()
+    expect(mocks.page).not.toHaveBeenCalled()
+    expect(mocks.searchTranscripts).not.toHaveBeenCalled()
+  })
+
+  it("keeps title matches if subtitle search fails and searches across folders", async () => {
+    mocks.searchTranscripts.mockRejectedValueOnce(new Error("timeout"))
+    render(<CommandSearch />)
+    act(() => openSearch())
+    fireEvent.change(await screen.findByRole("combobox"), { target: { value: "Anthropic" } })
+    await screen.findByRole("group", { name: "标题" })
+    expect(screen.getByRole("status").textContent).toContain("字幕搜索暂时不可用")
+    expect(mocks.page).toHaveBeenCalledWith(expect.objectContaining({ include_folders: false }))
+    expect(screen.getByRole("combobox").getAttribute("aria-activedescendant")).toBe("command-result-0")
+  })
+
+  it("discards an outstanding result when the input is cleared", async () => {
+    let reply!: (value: unknown) => void
+    mocks.page.mockReturnValueOnce(new Promise((resolve) => { reply = resolve }))
+    render(<CommandSearch />)
+    act(() => openSearch())
+    const input = await screen.findByRole("combobox")
+    fireEvent.change(input, { target: { value: "课程" } })
+    await waitFor(() => expect(mocks.page).toHaveBeenCalled())
+    fireEvent.change(input, { target: { value: "" } })
+    await act(async () => reply({ archives: [{ title: "旧结果", path: "old" }] }))
+    expect(screen.queryByText("旧结果")).toBeNull()
+    expect(screen.getByRole("listbox").getAttribute("aria-busy")).toBe("false")
+  })
+
   it("runs page commands", async () => {
     render(<CommandSearch />)
     act(() => openSearch())

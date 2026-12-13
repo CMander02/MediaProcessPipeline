@@ -7,7 +7,6 @@ import io
 import logging
 from pathlib import Path
 import re
-import subprocess
 import tempfile
 import time
 from typing import Any, Callable
@@ -74,7 +73,7 @@ class LlamaCppASRService:
         hotwords: list[str] | None = None, runtime_config: dict[str, Any] | None = None,
         progress_callback: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
-        import numpy as np
+        from app.services.recognition.pcm import load_mono_16k
         import soundfile as sf
 
         del diarize, num_speakers
@@ -95,26 +94,7 @@ class LlamaCppASRService:
                 progress_callback({"phase": phase, "progress": done / max(1, total),
                                    "message": message, "completed_chunks": done, "total_chunks": total})
         progress(0, 1, "准备 llama.cpp 音频分段", "preparing")
-        samples = None
-        if audio_file.suffix.lower() == ".wav":
-            try:
-                info = sf.info(str(audio_file))
-                if info.samplerate == 16000 and info.channels == 1 and info.frames > 0:
-                    data, _sr = sf.read(str(audio_file), dtype="float32", always_2d=False)
-                    samples = np.asarray(data, dtype=np.float32).reshape(-1)
-            except Exception:
-                samples = None
-        if samples is None:
-            decoded = subprocess.run(
-                ["ffmpeg", "-v", "error", "-protocol_whitelist", "file,pipe,crypto,data",
-                 "-i", str(audio_file), "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "pipe:1"],
-                capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-            if decoded.returncode:
-                raise RuntimeError(f"ffmpeg audio decode failed: {decoded.stderr.decode('utf-8', errors='replace')[:500]}")
-            samples = np.frombuffer(decoded.stdout, dtype=np.float32)
-        if not len(samples):
-            raise RuntimeError("Audio contains no samples")
+        samples = load_mono_16k(audio_file)
         duration = len(samples) / 16000
         strategy = chunk_strategy or config.get("chunk_strategy", "vad")
         maximum = min(30.0, max(1.0, float(config.get("max_chunk_sec") or 30)))
@@ -241,7 +221,7 @@ class LlamaCppASRService:
             try:
                 if hasattr(aligner, "align_batch") and alignable:
                     batch_audios = [
-                        (samples[round(seg["start"] * 16000):round(seg["end"] * 16000)].copy(), 16000)
+                        (samples[round(seg["start"] * 16000):round(seg["end"] * 16000)], 16000)
                         for _, seg in alignable
                     ]
                     batch_texts = [seg["text"] for _, seg in alignable]

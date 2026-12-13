@@ -175,16 +175,20 @@ class RuntimeSettings(BaseModel):
     moss_cpp_chunk_overlap_sec: float = 60.0
     moss_cpp_timeout_sec: float = 14400.0
 
-    # SiliconFlow ASR (OpenAI-compatible /audio/transcriptions)
-    # ffmpeg chunking keeps API-only installs free of torch/torchaudio.
-    # Set to "vad" or "auto" if local torch deps are installed and VAD chunking
-    # is preferred.
+    # OpenAI-compatible ASR. Fixed FFmpeg chunks do not need Torch or a VAD model.
+    groq_api_base: str = "https://api.groq.com/openai/v1"
+    groq_api_key: str = ""
+    groq_asr_model: str = "whisper-large-v3-turbo"
+    groq_asr_language: str = ""
+    groq_asr_max_chunk_sec: float = Field(default=300, ge=1, le=720)
+    groq_asr_timeout_sec: float = Field(default=120, ge=1, le=1800)
+
     siliconflow_api_base: str = "https://api.siliconflow.cn/v1"
     siliconflow_api_key: str = ""
     siliconflow_asr_model: str = "FunAudioLLM/SenseVoiceSmall"
     siliconflow_asr_language: str = ""  # "" = auto; e.g. "zh", "en"
-    siliconflow_asr_max_chunk_sec: float = 30.0
-    siliconflow_asr_timeout_sec: float = 120.0
+    siliconflow_asr_max_chunk_sec: float = Field(default=30, ge=1, le=3600)
+    siliconflow_asr_timeout_sec: float = Field(default=120, ge=1, le=1800)
     siliconflow_asr_chunk_strategy: str = "ffmpeg"  # ffmpeg | vad | auto
 
     # Speaker Diarization
@@ -210,6 +214,7 @@ class RuntimeSettings(BaseModel):
 
     # Platform Subtitles
     prefer_platform_subtitles: bool = True  # Use platform subtitles when available
+    subtitle_text_only: bool = False  # Skip remote media when valid platform captions are available
     subtitle_languages: str = "zh,en"  # Comma-separated language priority
     force_asr: bool = False  # Force ASR even when platform subtitles are available
 
@@ -411,8 +416,8 @@ class RuntimeSettings(BaseModel):
         provider = value.strip().lower()
         if provider in {"qwen3", "qwen3_gguf"}:
             return "sherpa_onnx"
-        if provider not in {"llama_cpp", "sherpa_onnx", "siliconflow"}:
-            raise ValueError("asr_provider must be one of: llama_cpp, sherpa_onnx, siliconflow")
+        if provider not in {"llama_cpp", "sherpa_onnx", "siliconflow", "groq"}:
+            raise ValueError("asr_provider must be one of: llama_cpp, sherpa_onnx, siliconflow, groq")
         return provider
 
     @field_validator("audio_processing_flow")

@@ -3,10 +3,18 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { AppShell } from "./app-shell"
 
-vi.mock("./desktop-header", () => ({ DesktopHeader: () => null }))
+const { openSearch } = vi.hoisted(() => ({ openSearch: vi.fn() }))
+
+vi.mock("./desktop-header", () => ({ DesktopHeader: () => <div data-testid="desktop-header" /> }))
 vi.mock("./history-buttons", () => ({ HistoryButtons: () => null }))
 vi.mock("./mobile-bottom-nav", () => ({ MobileBottomNav: () => null }))
-afterEach(cleanup)
+vi.mock("@/components/activity/activity-panel", () => ({ ActivityPanel: () => <button type="button">活动</button> }))
+vi.mock("@/lib/search-store", () => ({ openSearch }))
+afterEach(() => {
+  cleanup()
+  vi.clearAllMocks()
+  vi.unstubAllGlobals()
+})
 
 describe("mobile detail navigation", () => {
   it("keeps the full toolbar state when opening and closing it above a playing detail", () => {
@@ -24,5 +32,37 @@ describe("mobile detail navigation", () => {
     expect(screen.getByRole("navigation", { name: "内容导航" })).toBeTruthy()
     expect(screen.getByRole("textbox", { name: "搜索文件" })).toBe(input)
     expect((input as HTMLInputElement).value).toBe("course")
+  })
+})
+
+describe("single-row navigation", () => {
+  it("keeps the location, filters, view and global search together", () => {
+    const query = Object.assign(new EventTarget(), { matches: true })
+    vi.stubGlobal("matchMedia", vi.fn(() => query))
+
+    const { container } = render(
+      <AppShell
+        activePage="files"
+        crumbs={<nav aria-label="文件位置" />}
+        toolbar={<div role="search" aria-label="文件搜索与筛选" />}
+        trailing={<div role="group" aria-label="文件视图" />}
+      >
+        <div>内容区</div>
+      </AppShell>,
+    )
+
+    const topRow = container.querySelector("[data-title-bar-row]")
+    expect(container.querySelectorAll("header > div")).toHaveLength(1)
+    expect(topRow).toBeTruthy()
+    expect(topRow?.contains(screen.getByTestId("desktop-header"))).toBe(true)
+
+    const searchBtn = screen.getByRole("button", { name: "全局搜索" })
+    expect(topRow?.contains(searchBtn)).toBe(true)
+    fireEvent.click(searchBtn)
+    expect(openSearch).toHaveBeenCalledOnce()
+
+    expect(topRow?.contains(screen.getByRole("navigation", { name: "文件位置" }))).toBe(true)
+    expect(topRow?.contains(screen.getByRole("search", { name: "文件搜索与筛选" }))).toBe(true)
+    expect(topRow?.contains(screen.getByRole("group", { name: "文件视图" }))).toBe(true)
   })
 })

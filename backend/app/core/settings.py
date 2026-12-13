@@ -9,6 +9,7 @@ from typing import Any
 from app.core.configuration.bindings import _binding_record as _binding_record
 from app.core.configuration.bindings import (
     _default_runtime_model_bindings as _default_runtime_model_bindings,
+    refresh_inherited_llm_bindings,
 )
 from app.core.configuration.bindings import (
     _normalize_runtime_model_bindings as _normalize_runtime_model_bindings,
@@ -155,7 +156,12 @@ def _load_settings_from_file() -> RuntimeSettings:
             return RuntimeSettings(**data)
         except Exception as e:
             log_event(logger, logging.WARNING, "settings.load_failed", path=SETTINGS_FILE, error=e)
-    return RuntimeSettings()
+    # New installations should expose the same inventory and per-stage choices
+    # before the first save as after a restart.
+    defaults = RuntimeSettings().model_dump()
+    _normalize_custom_profile_state(defaults, prefer_profiles=True)
+    _normalize_settings_document_state(defaults)
+    return RuntimeSettings(**defaults)
 
 
 def _save_settings_to_file(settings: RuntimeSettings) -> None:
@@ -240,8 +246,9 @@ def patch_runtime_settings(updates: dict[str, Any]) -> RuntimeSettings:
             _runtime_settings = _load_settings_from_file()
         current = _runtime_settings.model_dump()
         direct_updates, mirrored_flat_keys = _apply_dot_path_updates(current, updates)
-        current.update(direct_updates)
         sync_flat_keys = set(direct_updates) | mirrored_flat_keys
+        refresh_inherited_llm_bindings(current, sync_flat_keys)
+        current.update(direct_updates)
         prefer_profiles = any(
             key in direct_updates for key in ("custom_llm_profiles", "custom_active_profile_id")
         )

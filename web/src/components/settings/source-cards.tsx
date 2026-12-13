@@ -8,7 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Label } from "@/components/ui/label"
 import { Separator } from "@/components/ui/separator"
 import { SettingsSwitch as Switch } from "@/components/settings/read-only-controls"
-import { api, type BilibiliAuthStatus, type Settings, type TwitterAuthStatus, type XiaohongshuAuthStatus } from "@/lib/api"
+import { api, type YoutubeAccessCheck, type BilibiliAuthStatus, type Settings, type TwitterAuthStatus, type XiaohongshuAuthStatus } from "@/lib/api"
 import { BilibiliLogin } from "./bilibili-login"
 import { OptionSelect, ProxySetting, SettingRow } from "./setting-controls"
 
@@ -87,15 +87,20 @@ export function ZhihuCard({ settings, updateSetting, saving, saved }: ZhihuCardP
   )
 }
 
-interface YoutubeCardProps {
+interface YoutubeCheckProps {
+  result: YoutubeAccessCheck | null
+  setResult: (result: YoutubeAccessCheck | null) => void
+}
+
+interface YoutubeCardProps extends YoutubeCheckProps {
   settings: Settings
+  updateSettings: (change: (settings: Settings) => Record<string, unknown>) => Promise<boolean>
   updateSetting: (key: string, value: unknown) => Promise<void>
   saving: Record<string, boolean>
   saved: Record<string, boolean>
 }
 
 const YOUTUBE_COOKIE_BROWSERS = [
-  "",
   "chrome",
   "firefox",
   "edge",
@@ -105,8 +110,142 @@ const YOUTUBE_COOKIE_BROWSERS = [
   "safari",
 ]
 
-export function YoutubeCard({ settings, updateSetting, saving, saved }: YoutubeCardProps) {
+interface YoutubeCaptions {
+  prefer_subtitle: boolean
+  allow_translated_subtitles: boolean
+  subtitle_languages: string
+}
+
+function YoutubeSubtitleSettings() {
+  const [config, setConfig] = useState<YoutubeCaptions | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState("")
+  useEffect(() => {
+    let active = true
+    void api.platforms.list().then(({ platforms }) => {
+      const youtube = platforms.find(({ id }) => id === "youtube")
+      if (active) setConfig({
+        prefer_subtitle: youtube?.prefer_subtitle ?? true,
+        allow_translated_subtitles: youtube?.allow_translated_subtitles ?? true,
+        subtitle_languages: youtube?.subtitle_languages ?? "zh,en",
+      })
+    }).catch(() => { if (active) setError("未能读取 YouTube 字幕设置。") })
+    return () => { active = false }
+  }, [])
+  const save = async (patch: Partial<YoutubeCaptions>) => {
+    setSaving(true)
+    try {
+      await api.platforms.update("youtube", patch)
+      setConfig((current) => current ? { ...current, ...patch } : null)
+      setError("")
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "未能保存字幕设置。")
+    } finally {
+      setSaving(false)
+    }
+  }
+  return (
+    <div className="space-y-3 border-b pb-4">
+      {config && <>
+        <div className="flex items-center justify-between gap-3">
+          <Label htmlFor="youtube-prefer-captions">优先使用 YouTube 字幕</Label>
+          <Switch id="youtube-prefer-captions" checked={config.prefer_subtitle} disabled={saving}
+            onCheckedChange={(value) => void save({ prefer_subtitle: value })} />
+        </div>
+        {config.prefer_subtitle && <>
+          <div className="flex flex-wrap items-center gap-3">
+            <Label className="settings-label">字幕语言顺序</Label>
+            <OptionSelect aria-label="字幕语言顺序" value={config.subtitle_languages} disabled={saving}
+              onValueChange={(value) => void save({ subtitle_languages: value })}>
+              <option value="zh,en">中文优先，其次英文</option>
+              <option value="zh">只使用中文</option>
+              <option value="en,zh">英文优先，其次中文</option>
+              <option value="en">只使用英文</option>
+              {!(["zh,en", "zh", "en,zh", "en"].includes(config.subtitle_languages)) &&
+                <option value={config.subtitle_languages}>{config.subtitle_languages}</option>}
+            </OptionSelect>
+          </div>
+          <div className="flex items-center justify-between gap-3">
+            <Label htmlFor="youtube-translate">接受 YouTube 自动翻译的字幕</Label>
+            <Switch id="youtube-translate" checked={config.allow_translated_subtitles} disabled={saving}
+              onCheckedChange={(value) => void save({ allow_translated_subtitles: value })} />
+          </div>
+          <p className="text-xs text-muted-foreground">先按语言选择，同一语言优先用人工字幕。字幕缺失或时间不完整时会改用语音识别。</p>
+        </>}
+      </>}
+      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    </div>
+  )
+}
+
+const YOUTUBE_STATUS = {
+  anonymous: "匿名访问",
+  recognized: "已识别登录信息",
+  missing: "未发现 YouTube 登录信息",
+  unreadable: "无法读取，请检查浏览器配置或文件权限",
+  file_missing: "执行设备上找不到文件",
+  ok: "可读取",
+  not_checked: "未检测",
+  rate_limited: "请求被限流（HTTP 429）",
+  unreachable: "网络不可达或超时",
+  verification: "需要在 YouTube 完成验证",
+  forbidden: "请求被拒绝（HTTP 403）",
+  failed: "读取失败",
+  empty: "没有可用的字幕",
+}
+
+function YoutubeCheck({ disabled, result, setResult }: YoutubeCheckProps & { disabled: boolean }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState("")
+  const run = async () => {
+    setBusy(true)
+    setError("")
+    setResult(null)
+    try {
+      setResult(await api.settings.checkYoutube())
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "未能完成检测，请检查后端连接。")
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="space-y-2 rounded-lg border p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <Button size="sm" variant="outline" disabled={disabled || busy} onClick={() => void run()}>
+          {busy ? "正在检测…" : "检测 YouTube 访问"}
+        </Button>
+        <span className="text-xs text-muted-foreground">用公开视频测试一条字幕，不下载音视频。</span>
+      </div>
+      <div role="status" aria-live="polite" className="space-y-2 text-sm empty:hidden">
+        {error && <p className="text-destructive">{error}</p>}
+        {result && <>
+          <p className="text-xs text-muted-foreground">{result.remote ? "当前服务器" : "本机后端"} · yt-dlp {result.version}</p>
+          <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
+            <dt>登录</dt><dd>{YOUTUBE_STATUS[result.login]}</dd>
+            <dt>视频信息</dt><dd>{YOUTUBE_STATUS[result.video]}</dd>
+            <dt>字幕下载</dt><dd>{YOUTUBE_STATUS[result.captions]}{result.language && ` · ${result.language}${result.translated ? "（自动翻译）" : ""}`}</dd>
+          </dl>
+          {(result.captions === "rate_limited" || result.video === "rate_limited") &&
+            <p className="text-xs leading-5">请稍后再试。可直接上传已有的 SRT 或 VTT 字幕。若只有字幕受限，任务会尝试下载媒体并转写。</p>}
+          {(result.login === "missing" || result.login === "unreadable") &&
+            <p className="text-xs leading-5">在运行后端的系统账号下检查浏览器登录。浏览器锁定或加密可能阻止读取，可改选已登录的 Firefox。</p>}
+        </>}
+      </div>
+    </div>
+  )
+}
+
+export function YoutubeCard({ settings, updateSetting, updateSettings, saving, saved, result, setResult }: YoutubeCardProps) {
   const browser = String(settings.youtube_cookies_browser ?? "")
+  const file = String(settings.youtube_cookies_file ?? "")
+  const [editingFile, setEditingFile] = useState(false)
+  const mode = file || editingFile ? "file" : browser || "anonymous"
+  const savingAccess = saving.youtube_cookies_file || saving.youtube_cookies_browser || saving.youtube_proxy
+  const saveAccess = async (nextBrowser: string, nextFile: string) => {
+    const ok = await updateSettings(() => ({ youtube_cookies_browser: nextBrowser, youtube_cookies_file: nextFile }))
+    if (ok) setEditingFile(false)
+  }
 
   return (
     <Card>
@@ -114,12 +253,31 @@ export function YoutubeCard({ settings, updateSetting, saving, saved }: YoutubeC
         <CardTitle className="text-base">YouTube</CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
-        <p className="text-xs text-muted-foreground">
-          YouTube 频繁要求登录验证才能下载。任选一种方式提供 cookies：
-          指定导出的 cookies.txt，或让 yt-dlp 直接读取浏览器 cookies（Chrome 运行时会锁数据库，建议用 Firefox/Edge 或关闭 Chrome）。
-          两者都填则优先使用文件。
+        <YoutubeSubtitleSettings />
+        <Separator />
+        <div className="flex flex-wrap items-center gap-3">
+          <Label htmlFor="youtube-login-source" className="settings-label">登录来源</Label>
+          <OptionSelect id="youtube-login-source" aria-label="YouTube 登录来源" value={mode} disabled={savingAccess}
+            onValueChange={(value) => {
+              if (value === "file") setEditingFile(true)
+              else void saveAccess(value === "anonymous" ? "" : value, "")
+            }}>
+            <option value="anonymous">匿名访问</option>
+            {YOUTUBE_COOKIE_BROWSERS.map((item) => (
+              <option key={item} value={item}>{`浏览器 · ${item[0].toUpperCase()}${item.slice(1)}`}</option>
+            ))}
+            <option value="file">执行设备上的 cookies.txt</option>
+          </OptionSelect>
+        </div>
+        {mode === "file" && (
+          <SettingRow label="Cookie 文件" settingKey="youtube_cookies_file" value={file}
+            onSave={async (_, value) => saveAccess("", String(value).trim())} saving={saving} saved={saved}
+            placeholder="执行设备上的 Netscape 格式文件路径" />
+        )}
+        <p className="text-xs leading-5 text-muted-foreground">
+          读取的是执行下载的设备上的登录信息。远程服务器无法读取你电脑上的浏览器。
+          可以在本机处理后同步归档，或把已有的 SRT、VTT 字幕拖到「新建处理」。
         </p>
-
         <ProxySetting
           label="代理"
           settingKey="youtube_proxy"
@@ -129,25 +287,10 @@ export function YoutubeCard({ settings, updateSetting, saving, saved }: YoutubeC
           saving={saving}
           saved={saved}
         />
-
-        <SettingRow
-          label="Cookie 文件"
-          settingKey="youtube_cookies_file"
-          value={String(settings.youtube_cookies_file ?? "")}
-          onSave={updateSetting}
-          saving={saving}
-          saved={saved}
-          placeholder="C:/path/to/cookies.txt"
-        />
-
-        <div className="flex items-center gap-3">
-          <Label className="settings-label">浏览器</Label>
-          <OptionSelect aria-label="读取 cookies 的浏览器" value={browser} onValueChange={(value) => updateSetting("youtube_cookies_browser", value)}>
-            {YOUTUBE_COOKIE_BROWSERS.map((item) => (
-              <option key={item} value={item}>{item === "" ? "（不使用）" : item}</option>
-            ))}
-          </OptionSelect>
-        </div>
+        <YoutubeCheck key={JSON.stringify([mode, file, settings.youtube_proxy, settings.network_proxy])}
+          result={editingFile && !file ? null : result} setResult={setResult}
+          disabled={Boolean(savingAccess || (mode === "file" && !file))} />
+        <a href="#/settings?group=advanced&section=ytdlp" className="inline-block text-sm text-primary hover:underline">检查 yt-dlp 更新</a>
       </CardContent>
     </Card>
   )

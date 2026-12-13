@@ -77,8 +77,14 @@ _CONFIG_GROUPS: dict[str, list[str]] = {
         "sherpa_debug",
         "asr_timestamp_mode",
         "qwen3_aligner_model_path",
+        "groq_api_base",
+        "groq_asr_model",
+        "groq_asr_language",
+        "groq_asr_max_chunk_sec",
+        "groq_asr_timeout_sec",
         "siliconflow_api_base",
         "siliconflow_api_key",
+        "groq_api_key",
         "siliconflow_asr_model",
         "siliconflow_asr_language",
         "siliconflow_asr_max_chunk_sec",
@@ -133,6 +139,7 @@ _CONFIG_GROUPS: dict[str, list[str]] = {
     "subtitle": [
         "prefer_platform_subtitles",
         "subtitle_languages",
+        "subtitle_text_only",
         "force_asr",
     ],
     "uvr": [
@@ -195,6 +202,7 @@ _CONFIG_GROUPS: dict[str, list[str]] = {
         "bilibili_dede_user_id",
         "allow_remote_filesystem",
         "siliconflow_api_key",
+        "groq_api_key",
         "vlm_api_key",
         "kb_embedding_api_key",
         "jina_reader_api_key",
@@ -461,12 +469,32 @@ def config_set(
 
 
 def config_preset(
-    name: str = typer.Argument(..., help="预设名: api-flow / local-models"),
+    name: str = typer.Argument(..., help="预设名: groq-api / siliconflow-api / api-flow / local-models"),
     dry_run: bool = typer.Option(False, "--dry-run", help="只显示将要修改的配置，不写入"),
 ):
     """应用常用运行预设。"""
-    presets: dict[str, dict[str, str | bool]] = {
+    # Server presets make the local model stages opt-in, including after a MOSS setup.
+    lightweight = {
+        "audio_processing_flow": "asr",
+        "force_asr": False,
+        "subtitle_text_only": True,
+        "enable_diarization": False,
+        "enable_voiceprint": False,
+        "polish_provider": "",
+        "pipeline_workflow": {
+            "source_analysis": False, "separate": False, "diarize": False,
+            "speaker_review": False, "polish": False, "analyze": False,
+            "summary": True, "mindmap": False, "detail": False,
+            "visual_speaker_count": False, "reference_links": False, "transcript_context": False,
+        },
+    }
+    presets = {
+        "groq-api": {**lightweight, "asr_provider": "groq"},
+        "siliconflow-api": {
+            **lightweight, "asr_provider": "siliconflow", "siliconflow_asr_chunk_strategy": "ffmpeg",
+        },
         "api-flow": {
+            "audio_processing_flow": "asr",
             "asr_provider": "siliconflow",
             "siliconflow_asr_chunk_strategy": "ffmpeg",
             "enable_diarization": False,
@@ -475,6 +503,7 @@ def config_preset(
             "polish_provider": "",
         },
         "local-models": {
+            "audio_processing_flow": "asr",
             "asr_provider": "sherpa_onnx",
             "sherpa_model_id": "qwen3-asr-0.6b-int8",
             "enable_diarization": True,
@@ -523,7 +552,9 @@ def config_preset(
 
     from app.cli.output import emit
 
-    note = "请继续配置 siliconflow_api_key 和可用的 API LLM provider。" if key == "api-flow" else ""
+    note = ""
+    if key in {"api-flow", "groq-api", "siliconflow-api"}:
+        note = f"请设置 {updates['asr_provider']}_api_key，并为摘要选择可用的 API 模型。"
     emit(
         {"preset": key, "updates": updates, "note": note},
         text=f"applied\t{key}" + (f"\n{note}" if note else ""),

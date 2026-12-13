@@ -1,9 +1,28 @@
 """Check subtitle time spans against the source video's duration."""
 
 import math
+from pathlib import Path
 
 
-def validate_subtitle_timing(segments: list[dict], video_duration: float | None) -> dict:
+def check_subtitle_file(
+    path: str | Path, fmt: str, video_duration: float | None, *, standalone: bool = False,
+) -> dict:
+    from app.services.recognition.subtitle_processor import parse_subtitle_file
+
+    try:
+        return validate_subtitle_timing(parse_subtitle_file(path, fmt), video_duration, standalone=standalone)
+    except (ValueError, OSError, TypeError, KeyError) as exc:
+        return {
+            "valid": False,
+            "status": "rejected",
+            "reason": "parse_failed",
+            "error": str(exc),
+        }
+
+
+def validate_subtitle_timing(
+    segments: list[dict], video_duration: float | None, *, standalone: bool = False,
+) -> dict:
     result = {"valid": False, "status": "rejected", "cue_count": len(segments)}
     if not segments:
         return {**result, "reason": "empty_subtitle"}
@@ -17,6 +36,9 @@ def validate_subtitle_timing(segments: list[dict], video_duration: float | None)
     first = min(start for start, _ in intervals)
     last = max(end for _, end in intervals)
     result.update(first_start=first, last_end=last, subtitle_span=last - first)
+    if standalone:
+        # Clips and excerpts can start well after 00:00. No video to compare with.
+        return {**result, "valid": True, "status": "accepted", "reason": "standalone"}
     duration = float(video_duration or 0)
     if not math.isfinite(duration) or duration <= 0:
         return {**result, "reason": "video_duration_unknown"}

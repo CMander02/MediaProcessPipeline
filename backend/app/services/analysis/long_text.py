@@ -372,6 +372,7 @@ async def generate_bounded(
     context_size: int,
     output_tokens: int,
     build_digest_prompt: Callable[[str], str] | None = None,
+    final_schema: dict | None = None,
 ) -> str:
     """Map overlapping excerpts and recursively reduce all intermediate outputs.
 
@@ -413,6 +414,8 @@ async def generate_bounded(
         if byte_size(value) <= limit:
             try:
                 builder = build_digest_prompt if partial and build_digest_prompt else build_prompt
+                if final_schema and not partial:
+                    return await call(builder(value), system_prompt=instruction, response_schema=final_schema)
                 return await call(builder(value), system_prompt=instruction)
             except Exception as exc:
                 if not is_length_error(exc):

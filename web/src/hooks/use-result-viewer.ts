@@ -10,13 +10,13 @@ import { type TranscriptTocNode } from "@/components/result/transcript-tab"
 import { parseSRT, subtitlesToMarkdown, subtitlesToPlainText, subtitlesToSRT, type Subtitle, type SpeakerHints, type SpeakerQuality } from "@/lib/srt"
 import { createZip, downloadBytes, safeFileName, type ZipEntry } from "@/lib/zip"
 import { type ImageDescription } from "@/components/result/image-note-viewer"
-import { api, type Task, type TaskFlowSnapshot, type TaskTimelineEvent } from "@/lib/api"
+import { api, type CheckpointOptions, type RerunStage, type SpeakerReviewSelection, type Task, type TaskFlowSnapshot, type TaskTimelineEvent } from "@/lib/api"
 import { useViewPosition } from "@/hooks/use-view-position"
 import { useMediaSync } from "@/hooks/use-media-sync"
 import { type SpeakerMergeInfo } from "@/components/speaker-merge-dialog"
 import { useTaskSSE, type FileReadyEvent, type StepEvent } from "@/hooks/use-task-sse"
 import { navigate } from "@/lib/router"
-import { Video01Icon, MusicNote01Icon, Image01Icon, Note01Icon } from "@hugeicons/core-free-icons"
+import { Video01Icon, MusicNote01Icon, Image01Icon, Note01Icon, SubtitleIcon } from "@hugeicons/core-free-icons"
 import { buildChapterTree, parseChapterTimeline } from "../lib/result-chapters"
 import {
   alignSecondary,
@@ -98,11 +98,15 @@ export function useResultViewer({ archivePath, taskId: taskIdProp, startAt, embe
   const [speakerSubtitles, setSpeakerSubtitles] = useState<Subtitle[]>([])
   const [speakerQuality, setSpeakerQuality] = useState<SpeakerQuality | null>(null)
   const [derivedContentStale, setDerivedContentStale] = useState(false)
+  const [summaryRefreshed, setSummaryRefreshed] = useState(false)
+  const [summaryRewriteError, setSummaryRewriteError] = useState<string | null>(null)
   const [speakerHints, setSpeakerHints] = useState<SpeakerHints>(EMPTY_SPEAKER_HINTS)
   /** Outcome of the last "补全人物" run, from the task record */
-  const [speakerAutoFill, setSpeakerAutoFill] = useState<{ status: string; error?: string } | null>(null)
+  const [speakerAutoFill, setSpeakerAutoFill] = useState<{ status: string; error?: string; mode?: string; candidates?: number } | null>(null)
   const [autoFilling, setAutoFilling] = useState(false)
   const [regenerating, setRegenerating] = useState(false)
+  const [rerunStage, setRerunStage] = useState<RerunStage | null>(null)
+  const [readOnlyTask, setReadOnlyTask] = useState(false)
   const speakerLabelsKnown = useRef(false)
   const [subtitleSourceType, setSubtitleSourceType] = useState<"platform" | "asr" | null>(null)
   const [sourceUrl, setSourceUrl] = useState<string | null>(null)
@@ -142,6 +146,7 @@ export function useResultViewer({ archivePath, taskId: taskIdProp, startAt, embe
     setSpeakerSubtitles([])
     setSpeakerQuality(null)
     setDerivedContentStale(false)
+    setSummaryRefreshed(false)
     setSpeakerHints(EMPTY_SPEAKER_HINTS)
     setSpeakerAutoFill(null)
     speakerLabelsKnown.current = false
@@ -162,8 +167,11 @@ export function useResultViewer({ archivePath, taskId: taskIdProp, startAt, embe
     setImageDescriptions([])
     setActiveImageIdx(0)
     setTaskStatus(null)
+    setReadOnlyTask(false)
+    setRerunStage(null)
     setCompletedSteps([])
     setTaskError(null)
+    setSummaryRewriteError(null)
     setTaskFlow(null)
     setTimelineEvents([])
     setMediaUrl(null)
@@ -188,7 +196,7 @@ export function useResultViewer({ archivePath, taskId: taskIdProp, startAt, embe
     setActiveTab(restored.activeTab || "summary")
   }, [archivePath, taskIdProp, getSavedPosition])
 
-  const { bindMedia, currentTime, duration, currentSegmentIndex, autoScroll, seekTo, onManualScroll } =
+  const { mediaRef, bindMedia, currentTime, duration, currentSegmentIndex, autoScroll, seekTo, onManualScroll } =
     useMediaSync({
       subtitles,
       initialTime: startAt ?? savedPos.current.mediaTime,
@@ -242,6 +250,7 @@ export function useResultViewer({ archivePath, taskId: taskIdProp, startAt, embe
       setSpeakerSubtitles(updated)
       primarySubtitles.current = updated
       setTranscript(content)
+      setSummaryRefreshed(false)
       if (persist) {
         const derivedText = [summary, mindmap, detail].filter(Boolean).join("\n")
         if (derivedText.includes(oldName)) {
@@ -348,6 +357,7 @@ export function useResultViewer({ archivePath, taskId: taskIdProp, startAt, embe
     const extra = asRecord(metadata.extra)
     setSpeakerQuality((asRecord(extra?.speaker_quality) as SpeakerQuality | null) ?? { status: "needs_review", reason: "旧档人物标签待核对" })
     setDerivedContentStale(extra?.derived_content_stale === true)
+    setSummaryRefreshed(extra?.summary_speaker_revision === (extra?.speaker_revision ?? 0))
     setSpeakerHints({
       nameSources: (asRecord(extra?.speaker_name_sources) as Record<string, string> | null) ?? {},
       suggestions: Array.isArray(extra?.speaker_suggestions) ? extra.speaker_suggestions as SpeakerHints["suggestions"] : [],
@@ -373,11 +383,21 @@ export function useResultViewer({ archivePath, taskId: taskIdProp, startAt, embe
 
   const applyTaskSnapshot = useCallback((task: Task) => {
     setTaskStatus(task.status)
-    const repair = asRecord(asRecord(task.result)?.speaker_repair)
+    setReadOnlyTask(Boolean(task.options?.read_only && task.options?._remote_pull))
+    const intent = asRecord(task.options?.speaker_repair)
+    const repair = intent?.status === "queued" || intent?.status === "running"
+      ? intent : asRecord(asRecord(task.result)?.speaker_repair)
     setSpeakerAutoFill(repair && typeof repair.status === "string"
-      ? { status: repair.status, error: typeof repair.error === "string" ? repair.error : undefined } : null)
+      ? {
+        status: repair.status,
+        error: typeof repair.error === "string" ? repair.error : undefined,
+        mode: typeof repair.mode === "string" ? repair.mode : undefined,
+        candidates: typeof repair.candidates === "number" ? repair.candidates : undefined,
+      } : null)
     setCompletedSteps(task.completed_steps ?? [])
     setTaskError(task.error)
+    const rewrite = asRecord(asRecord(task.result)?.summary_rewrite)
+    setSummaryRewriteError(rewrite?.status === "failed" && typeof rewrite.error === "string" ? rewrite.error : null)
     setTaskFlow(task.flow ?? null)
 
     const metadata = asRecord(asRecord(task.result)?.metadata)
@@ -893,7 +913,7 @@ export function useResultViewer({ archivePath, taskId: taskIdProp, startAt, embe
   const isPureWebpage = platform === "webpage" && isTextNote
   const isLongArticle = archiveExtra?.content_kind === "long_article"
   const isNoteContent = isImageNote || isTextNote
-  const headerMediaIcon = isLongArticle
+  const headerMediaIcon = contentSubtype === "subtitle" ? SubtitleIcon : isLongArticle
     ? Note01Icon
     : isImageNote || archive?.has_image
     ? Image01Icon
@@ -902,7 +922,7 @@ export function useResultViewer({ archivePath, taskId: taskIdProp, startAt, embe
     : mediaType === "video"
       ? Video01Icon
       : MusicNote01Icon
-  const headerMediaLabel = isLongArticle
+  const headerMediaLabel = contentSubtype === "subtitle" ? "字幕文件" : isLongArticle
     ? "长文"
     : isImageNote || archive?.has_image
     ? isArticleNote ? "专栏" : "图文"
@@ -965,14 +985,16 @@ export function useResultViewer({ archivePath, taskId: taskIdProp, startAt, embe
     setDisplayTitle(t)
   }, [archive, archivePath])
 
+  const canEditArchive = Boolean(online && capabilities.archive_mutation && !readOnlyTask && !isProcessing)
   const startEditTitle = () => {
+    if (!canEditArchive) return
     setTitleDraft(displayTitle)
     setEditingTitle(true)
   }
 
   const commitTitle = async () => {
     const trimmed = titleDraft.trim()
-    if (!trimmed || trimmed === displayTitle) {
+    if (!canEditArchive || !trimmed || trimmed === displayTitle) {
       setEditingTitle(false)
       return
     }
@@ -984,8 +1006,8 @@ export function useResultViewer({ archivePath, taskId: taskIdProp, startAt, embe
         refreshArchives(true),
         refreshArchiveDetail(true),
       ])
-    } catch {
-      // ignore, revert
+    } catch (error) {
+      notifyError("标题未保存", error)
     }
     setEditingTitle(false)
   }
@@ -1131,20 +1153,49 @@ export function useResultViewer({ archivePath, taskId: taskIdProp, startAt, embe
     }
   }, [autoFilling, resolvedTaskId])
 
-  /** Rewrite summary and mind map with the current names, staying on this page. */
-  const handleRegenerateDerived = useCallback(async () => {
-    if (!resolvedTaskId || regenerating) return
+  const canRerun = Boolean(resolvedTaskId && canEditArchive)
+  const canRerunTranscript = canRerun && capabilities.workflow_version !== 1 && !isNoteContent && Boolean(transcript || subtitles.length)
+  const rerunBlocked = hasUnsavedTranscript || renamingSpeaker || Boolean(mergeInfo) || editingTitle || regenerating
+  const canReviewSpeakers = canRerunTranscript && taskStatus === "completed" && !autoFilling
+  const startSpeakerReview = useCallback(async (mode: "all" | "audio", count?: number) => {
+    if (!resolvedTaskId || !canReviewSpeakers || rerunBlocked) return
+    const generation = viewerGeneration.current
+    const result = await api.voiceprints.repairTaskSpeakers(resolvedTaskId, mode, count)
+    if (generation !== viewerGeneration.current) return
+    setSpeakerAutoFill({ status: "queued", mode })
+    setTaskStatus("queued")
+    notifySuccess("已开始复核说话人", result.message)
+  }, [canReviewSpeakers, rerunBlocked, resolvedTaskId])
+  const applySpeakerReview = useCallback(async (selection: SpeakerReviewSelection) => {
+    if (!resolvedTaskId || !canReviewSpeakers || rerunBlocked) return
+    const generation = viewerGeneration.current
+    const result = await api.voiceprints.applySpeakerPreview(resolvedTaskId, selection)
+    if (generation !== viewerGeneration.current) return
+    setActiveTrackLang(null)
+    await Promise.all([refreshTaskSnapshot(), refreshArchiveDetail(true), loadGeneratedContent(), refreshArchives(true)])
+    if (generation === viewerGeneration.current) {
+      notifySuccess(`已更新 ${result.updated_cues} 条字幕的说话人`, "时间码和正文保持原样。")
+    }
+  }, [canReviewSpeakers, rerunBlocked, resolvedTaskId, refreshArchiveDetail, refreshArchives, refreshTaskSnapshot, loadGeneratedContent])
+  const handleRegenerateDerived = useCallback(() => setRerunStage("analyze"), [])
+  const handleRerunStage = useCallback(async (options: CheckpointOptions) => {
+    if (!resolvedTaskId || !canRerunTranscript || rerunBlocked) return
+    const generation = viewerGeneration.current
     setRegenerating(true)
     try {
-      await api.tasks.checkpointRerun(resolvedTaskId)
+      await api.tasks.checkpointRerun(resolvedTaskId, options)
+      if (generation !== viewerGeneration.current) return
+      setRerunStage(null)
       setTaskStatus("queued")
-      notifySuccess("正在更新摘要和导图", "字幕和人物保持不变，完成后自动刷新。")
+      setTaskError(null)
+      setSummaryRewriteError(null)
+      notifySuccess(options.from_step === "summary" ? "已开始重写摘要" : "已加入处理队列", "完成后本页自动更新。")
     } catch (error) {
-      notifyError("更新摘要和导图失败", error)
+      notifyError("未能开始处理", error)
     } finally {
       setRegenerating(false)
     }
-  }, [regenerating, resolvedTaskId])
+  }, [canRerunTranscript, rerunBlocked, resolvedTaskId])
 
   const handleFullRerun = useCallback(async () => {
     if (rerunning) return
@@ -1215,12 +1266,25 @@ export function useResultViewer({ archivePath, taskId: taskIdProp, startAt, embe
     speakerSubtitles: isPrimaryTrack ? subtitles : speakerSubtitles,
     speakerQuality,
     derivedContentStale,
+    summaryRefreshed,
+    summaryRewriteError,
     speakerHints,
     speakerAutoFill,
     autoFilling,
     handleAutoFillSpeakers,
+    mediaRef,
+    canReviewSpeakers,
+    startSpeakerReview,
+    applySpeakerReview,
     regenerating,
     handleRegenerateDerived,
+    canEditArchive,
+    canRerun,
+    canRerunTranscript,
+    rerunBlocked,
+    rerunStage,
+    setRerunStage,
+    handleRerunStage,
     duration,
     currentTime,
     seekTo,

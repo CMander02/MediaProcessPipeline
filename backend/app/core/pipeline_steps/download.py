@@ -6,6 +6,7 @@ import asyncio
 import logging
 import re
 import shutil
+import subprocess
 from pathlib import Path
 
 from app.core.database import get_task_store
@@ -43,6 +44,7 @@ from app.core.pipeline_steps.subtitles import (
     restore_validated_subtitles,
     validate_platform_subtitles,
 )
+from app.core.source_resolver import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS
 from app.core.workspace_lifecycle import run_in_thread
 from app.models import MediaMetadata
 
@@ -50,12 +52,12 @@ logger = logging.getLogger(__name__)
 
 
 async def prepare_download(ctx: PipelineContext) -> bool:
-    import yt_dlp
+    from app.services.ingestion.public_ytdlp import public_youtube_dl
 
     from app.core.queue import get_task_queue
     from app.services.archiving import archive_result
     from app.services.ingestion import download_media
-    from app.services.ingestion.local import find_local_subtitle, parse_nfo
+    from app.services.ingestion.local import local_captions, parse_nfo
     from app.services.ingestion.ytdlp import (
         YoutubeAccessError,
         YoutubeNetworkError,
@@ -100,7 +102,10 @@ async def prepare_download(ctx: PipelineContext) -> bool:
         fast_path_steps = {PipelineStep.TRANSCRIBE, PipelineStep.ANALYZE, PipelineStep.POLISH}
         if fast_path_steps.issubset(ctx.done) and PipelineStep.ARCHIVE not in ctx.done:
             log_event(logger, logging.INFO, "pipeline.fast_path.redownload")
-            ingest = await download_media(ctx.source, output_dir=ctx.task_dir)
+            if ctx.metadata and ctx.metadata.extra.get("subtitle_text_only"):
+                ingest = {}
+            else:
+                ingest = await download_media(ctx.source, output_dir=ctx.task_dir)
             await _raise_if_cancelled(ctx.task.id)
             ctx.audio_path = ingest.get("file_path")
             if not ctx.metadata:
@@ -150,6 +155,7 @@ async def prepare_download(ctx: PipelineContext) -> bool:
             #  2) local path — file on disk, move it into task_dir
             is_browser_upload = ctx.source.startswith("upload://")
 
+            is_staged = False
             if is_browser_upload:
                 # File is already in task_dir — find it
                 upload_name = ctx.source.removeprefix("upload://")
@@ -169,37 +175,52 @@ async def prepare_download(ctx: PipelineContext) -> bool:
                 if not ctx.task_dir:
                     ctx.task_dir = create_task_dir(ctx.task.id, title)
                 dest_source = ctx.task_dir / source_path.name
-                # If the source lives in the upload staging area, move it
-                # (cheap on same volume) and drop the empty staging dir.
-                # Otherwise copy so user's original file is preserved.
                 is_staged = any(
                     root in source_path.resolve().parents
                     for root in get_workspace_paths().staging_roots
                 )
-                if is_staged:
+            standalone = ctx.source_type == "local_subtitle"
+            if standalone:
+                # Keep the input separate even if the user uploads transcript.srt.
+                dest_source = ctx.task_dir / "subtitles" / source_path.name
+                dest_source.parent.mkdir(exist_ok=True)
+            if source_path.resolve() != dest_source.resolve():
+                if is_staged or is_browser_upload:
                     shutil.move(str(source_path), str(dest_source))
-                    try:
-                        source_path.parent.rmdir()
-                    except OSError:
-                        pass
-                elif source_path.resolve() != dest_source.resolve():
+                    if is_staged:
+                        try:
+                            source_path.parent.rmdir()
+                        except OSError:
+                            pass
+                else:
                     shutil.copy2(str(source_path), str(dest_source))
 
             from app.core.media_retention import record_media
 
-            record_media(
-                ctx.task_dir, dest_source, "source", playback=True, regenerate_from=source_path
-            )
-            title = dest_source.stem
-            video_exts = {".mp4", ".mkv", ".avi", ".webm", ".mov"}
-            audio_exts = {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".aac", ".opus", ".wma"}
-
-            if dest_source.suffix.lower() in video_exts:
-                ctx.audio_path = ctx.task_dir / f"{title}.wav"
-                await run_in_thread(_extract_audio_from_video, dest_source, ctx.audio_path)
-                record_media(ctx.task_dir, ctx.audio_path, "working", regenerate_from=dest_source)
-                await _raise_if_cancelled(ctx.task.id)
-                ctx.audio_path = str(ctx.audio_path)
+            if not standalone:
+                record_media(
+                    ctx.task_dir, dest_source, "source", playback=True, regenerate_from=source_path
+                )
+            title = source_path.stem
+            if standalone:
+                ctx.metadata = MediaMetadata(
+                    title=title,
+                    source_url=str(source_path),
+                    media_type="other",
+                    platform="local",
+                    content_subtype="subtitle",
+                    extra={"subtitle_text_only": True},
+                )
+                ctx.platform_subtitle = await validate_platform_subtitles(
+                    ctx.task, ctx.task_dir,
+                    {
+                        "subtitle_path": str(dest_source),
+                        "subtitle_engine": "local_file",
+                        "subtitle_format": dest_source.suffix[1:].lower(),
+                    },
+                    ctx.metadata,
+                )
+            elif dest_source.suffix.lower() in VIDEO_EXTENSIONS:
                 ctx.metadata = MediaMetadata(
                     title=title,
                     source_url=str(source_path),
@@ -209,17 +230,26 @@ async def prepare_download(ctx: PipelineContext) -> bool:
                     file_path=str(dest_source),
                 )
 
-                # Search for local subtitle and NFO metadata
-                # For browser uploads source_path == dest_source (no original dir to search)
-                if not is_browser_upload and ctx.collect_platform_subtitles:
-                    ctx.platform_subtitle = find_local_subtitle(source_path)
-                    if ctx.platform_subtitle:
-                        log_event(
-                            logger,
-                            logging.INFO,
-                            "subtitle.local.found",
-                            path=ctx.platform_subtitle["subtitle_path"],
+                if ctx.collect_platform_subtitles:
+                    try:
+                        duration, captions = await run_in_thread(
+                            local_captions, dest_source, ctx.task_dir / "subtitles",
+                            sidecar=None if is_browser_upload or is_staged else source_path,
                         )
+                        ctx.metadata.duration_seconds = duration
+                        if captions:
+                            ctx.platform_subtitle = await validate_platform_subtitles(
+                                ctx.task, ctx.task_dir, captions, ctx.metadata,
+                            )
+                    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                        log_event(logger, logging.WARNING, "subtitle.local.probe_failed", error=exc)
+
+                if not ctx.platform_subtitle:
+                    ctx.audio_path = ctx.task_dir / f"{title}.wav"
+                    await run_in_thread(_extract_audio_from_video, dest_source, ctx.audio_path)
+                    record_media(ctx.task_dir, ctx.audio_path, "working", regenerate_from=dest_source)
+                    await _raise_if_cancelled(ctx.task.id)
+                    ctx.audio_path = str(ctx.audio_path)
 
                 if not is_browser_upload:
                     nfo_meta = parse_nfo(source_path)
@@ -243,7 +273,7 @@ async def prepare_download(ctx: PipelineContext) -> bool:
                             elif "youtube.com" in su or "youtu.be" in su:
                                 ctx.metadata.platform = "youtube"
 
-            elif dest_source.suffix.lower() in audio_exts:
+            elif dest_source.suffix.lower() in AUDIO_EXTENSIONS:
                 ctx.audio_path = str(dest_source)
                 ctx.metadata = MediaMetadata(
                     title=title,
@@ -273,22 +303,23 @@ async def prepare_download(ctx: PipelineContext) -> bool:
                 yt_match = re.search(r"(?:v=|youtu\.be/)([\w-]{11})", ctx.source)
                 title = yt_match.group(1) if yt_match else None
                 if not title:
-                    ydl_opts = {"quiet": True, **ytdlp_base_opts(), **ytdlp_auth_opts()}
-                    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    ydl_opts = {"quiet": True, **ytdlp_base_opts(), **ytdlp_auth_opts(ctx.source)}
+                    with public_youtube_dl(ydl_opts) as ydl:
                         info = ydl.extract_info(ctx.source, download=False)
                         title = info.get("title", "unknown") if info else "unknown"
             elif _download_resolves_url_title(ctx.route_type):
                 # Title will be resolved during the actual download step; use task id as placeholder.
                 title = None
             else:
-                ydl_opts = {"quiet": True, **ytdlp_base_opts(), **ytdlp_auth_opts()}
-                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                ydl_opts = {"quiet": True, **ytdlp_base_opts(), **ytdlp_auth_opts(ctx.source)}
+                with public_youtube_dl(ydl_opts) as ydl:
                     info = ydl.extract_info(ctx.source, download=False)
                     title = info.get("title", "unknown") if info else "unknown"
 
             if not ctx.task_dir:
                 ctx.task_dir = create_task_dir(ctx.task.id, title or str(ctx.task.id))
 
+            limited_subtitles = None
             if (
                 ctx.use_platform_subtitles
                 and not ctx.force_asr
@@ -336,6 +367,11 @@ async def prepare_download(ctx: PipelineContext) -> bool:
                         probe_subtitle = None
 
                 if probe_metadata and not probe_subtitle:
+                    if ctx.route_type == "youtube" and any(
+                        item.get("reason") in {"rate_limited", "rate_limited_or_unreachable"}
+                        for item in probe_metadata.extra.get("subtitle_diagnostics", []) if isinstance(item, dict)
+                    ):
+                        limited_subtitles = probe_metadata.extra["subtitle_diagnostics"]
                     subtitle_unavailable_message = _subtitle_unavailable_message(probe_metadata)
                     await _emit_timeline_event(
                         ctx.task,
@@ -370,6 +406,9 @@ async def prepare_download(ctx: PipelineContext) -> bool:
                         subtitle_path=probe_subtitle.get("subtitle_path"),
                     )
                     ctx.metadata = probe_metadata
+                    if ctx.task.options.get("subtitle_text_only") or ctx.rt.media_retention_policy == "text":
+                        ctx.metadata.extra["subtitle_text_only"] = True
+                        ctx.metadata.file_path = None
                     ctx.source_flow = await _update_flow_from_metadata(
                         ctx.task,
                         ctx.source_flow,
@@ -421,7 +460,23 @@ async def prepare_download(ctx: PipelineContext) -> bool:
 
                     # Fork: Branch A (subtitle→LLM) + Branch B (video download)
                     async def _branch_video_download():
-                        ingest = await download_media(ctx.source, output_dir=ctx.task_dir)
+                        if ctx.metadata.extra.get("subtitle_text_only"):
+                            return
+                        try:
+                            ingest = await download_media(ctx.source, output_dir=ctx.task_dir)
+                        except Exception as exc:
+                            # A validated caption is enough to complete the text archive.
+                            await _raise_if_cancelled(ctx.task.id)
+                            ctx.metadata.file_path = None
+                            ctx.metadata.extra["media_download_failed"] = True
+                            log_event(logger, logging.WARNING, "pipeline.fast_path.video_failed", error=exc)
+                            await _emit_timeline_event(
+                                ctx.task, "media.download_failed", stage="download",
+                                step_id="download", level="warning",
+                                message="视频下载失败，继续用已校验的字幕处理正文",
+                            )
+                            write_metadata_json(ctx.task_dir, ctx.metadata, status="processing")
+                            return
                         await _raise_if_cancelled(ctx.task.id)
                         ctx.audio_path = ingest.get("file_path")
                         # Update metadata with file paths from download
@@ -462,17 +517,10 @@ async def prepare_download(ctx: PipelineContext) -> bool:
                     # Text branch is the core output — if it fails, the task fails.
                     if isinstance(text_result, BaseException):
                         raise text_result
-                    # Video branch is auxiliary: log but don't fail the task.
-                    # The transcript/summary/mindmap are already produced.
+                    # Only network/download failures are optional. Propagate cancellation
+                    # and any failure to persist the metadata for a successful download.
                     if isinstance(video_result, BaseException):
-                        log_event(
-                            logger,
-                            logging.WARNING,
-                            "pipeline.fast_path.video_failed",
-                            error_type=type(video_result).__name__,
-                            error=video_result,
-                        )
-                        ctx.metadata.file_path = None
+                        raise video_result
 
                     # Archive
                     await _raise_if_cancelled(ctx.task.id)
@@ -559,8 +607,10 @@ async def prepare_download(ctx: PipelineContext) -> bool:
                 await _process_image_note(ctx.task, ctx.metadata, ctx.task_dir, ingest_info)
                 return True
 
-            # Try to download platform subtitles (for full pipeline, still useful)
-            if ctx.collect_platform_subtitles:
+            # A limited subtitle endpoint must not be retried after the media download.
+            if limited_subtitles:
+                ctx.metadata.extra.update(subtitle_engine="yt-dlp", subtitle_diagnostics=limited_subtitles)
+            elif ctx.collect_platform_subtitles:
                 await _update_flow_step(ctx.task, "subtitle_probe", message="探测平台字幕")
                 try:
                     sub_dir = ctx.task_dir / "subtitles"
@@ -585,7 +635,7 @@ async def prepare_download(ctx: PipelineContext) -> bool:
                     ctx.platform_subtitle = None
 
             ctx.has_subtitle = ctx.platform_subtitle is not None and not ctx.force_asr
-            if ctx.collect_platform_subtitles:
+            if ctx.collect_platform_subtitles and not limited_subtitles:
                 platform_subtitle_available = ctx.platform_subtitle is not None
                 subtitle_unavailable_message = _subtitle_unavailable_message(ctx.metadata)
                 await _update_flow_step(
@@ -607,7 +657,7 @@ async def prepare_download(ctx: PipelineContext) -> bool:
                 force_asr=ctx.force_asr,
                 current_step="download",
             )
-            if ctx.collect_platform_subtitles and ctx.platform_subtitle is None:
+            if ctx.collect_platform_subtitles and not limited_subtitles and ctx.platform_subtitle is None:
                 await _emit_timeline_event(
                     ctx.task,
                     "subtitle.missing",

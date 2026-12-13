@@ -85,6 +85,8 @@ class WorkspacePaths:
             "manual_task",
             "pyannote",
             "asr-alignment",
+            "cloud-asr",
+            "asr-pcm",
             "download",
             "uvr",
             "search",
@@ -98,7 +100,7 @@ class WorkspacePaths:
             return self.root / owner
         if owner in {"pyannote", "search", "browser_image_cache"}:
             return self.root / ".cache" / owner
-        if owner in {"download", "uvr", "asr-alignment", "updates"}:
+        if owner in {"download", "uvr", "asr-alignment", "cloud-asr", "asr-pcm", "updates"}:
             return self.root / "tmp" / owner
         return self.root / f"_{owner}"
 

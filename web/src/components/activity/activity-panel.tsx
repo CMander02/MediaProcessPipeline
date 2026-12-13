@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { HugeiconsIcon } from "@hugeicons/react"
-import { Task01Icon } from "@hugeicons/core-free-icons"
+import { CheckListIcon } from "@hugeicons/core-free-icons"
 
 import { cn } from "@/lib/utils"
 import { useActiveTasks } from "@/hooks/use-active-tasks"
@@ -22,15 +22,15 @@ export function ActivityPanel() {
         aria-label={count ? `活动：${count} 个任务` : "活动"}
         title="活动：进行中、排队、暂停和失败的任务"
         className={cn(
-          "flex min-h-11 items-center gap-1.5 rounded-md px-2 text-xs transition-colors md:min-h-9",
+          "relative flex size-11 items-center justify-center gap-1.5 rounded-md md:w-auto md:px-2 text-[0.8125rem] font-medium transition-colors md:h-8",
           open ? "bg-primary/10 text-primary" : "text-muted-foreground hover:bg-muted hover:text-foreground",
         )}
       >
-        <HugeiconsIcon icon={Task01Icon} className="size-4" />
-        <span className="hidden lg:inline">活动</span>
+        <HugeiconsIcon icon={CheckListIcon} className="size-4" />
+        <span className="hidden @min-[960px]/bar:inline">活动</span>
         {count > 0 && (
           <span className={cn(
-            "inline-flex h-[1.1rem] min-w-[1.1rem] items-center justify-center rounded-full px-1 text-[10px] font-medium leading-none tabular-nums",
+            "max-md:absolute max-md:right-0 max-md:top-0 inline-flex h-[1.1rem] min-w-[1.1rem] items-center justify-center rounded-full px-1 text-[10px] font-medium leading-none tabular-nums",
             running ? "bg-primary text-primary-foreground" : "bg-muted-foreground/20 text-foreground",
           )}>
             {count}

@@ -5,7 +5,9 @@ from typing import Any
 POLISH_SYSTEM_PROMPT = """You are a constrained subtitle copy editor.
 Actively remove non-semantic fillers, stutters, and abandoned false starts while
 preserving meaningful short replies, emphasis, negation, and factual details. Correct
-recognition errors. These cues will be concatenated into readable transcript paragraphs:
+recognition errors only when supported by the source. Keep each word in its own
+cue, even if a sentence spans several cues. Never borrow text from another index.
+These cues will be concatenated into readable transcript paragraphs:
 restore grammatical punctuation across cue boundaries, including commas at clause pauses
 and periods or question marks at complete statements or questions. A short unfinished
 fragment may remain without final punctuation. Subtitle
@@ -49,6 +51,9 @@ _POLISH_STATIC_PREFIX = """你是专业的字幕校对编辑。请根据上下�
 10. 输出自然、简洁的短语或句子字幕，保持原信息完整。每条非空输入必须保留非空正文，
     禁止输出空字符串或仅说话人标签；整条仅包含短回应、语气词或起句片段时，保留其自然表达，
     不补造内容，也不要删成空白
+11. 每个 index 只校对自己的原文。一个句子跨条目时，在原位置保留各片段，只按上下文加标点。
+    不把后一句移到前一句，不重复补全同一句话。保留否定词（如「沒有」「不」「not」）和数字。
+    人名、产品名和技术缩写有多种可能时保留原词，禁止凭常识补全版本号或猜测姓名
 
 ## 连续短字幕的标点示例（仅演示，条目边界保持不变）
 输入：
@@ -78,6 +83,7 @@ def get_polish_prompt(
     entities: list[dict[str, Any]] | None = None,
     speaker_ids: list[str] | None = None,
     timeline_context: str = "",
+    gist: str = "",
 ) -> str:
     """
     Generate the polish prompt with context from analysis phase.
@@ -105,6 +111,8 @@ def get_polish_prompt(
     return f"""{_POLISH_STATIC_PREFIX}
 
 ## 内容分析
+- 字幕主旨参考: {gist or "未提供"}
+- 主旨和术语仅用于理解语境与消歧。不得将其补写进字幕或据此调整说话人。
 - 语言: {language}
 - 内容类型: {content_type}
 - 主要话题: {topics_str}

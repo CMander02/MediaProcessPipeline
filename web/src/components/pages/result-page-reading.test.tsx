@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { ResultTitleTarget } from "@/components/app-shell/result-title-target"
 import { ResultPageComplete } from "./result-page-complete"
 import type { ArchiveItem } from "@/repositories/archive-types"
 
@@ -15,7 +16,7 @@ const archive: ArchiveItem = {
 }
 vi.mock("@/platform/use-platform", () => ({ usePlatform: () => mocks.platform }))
 vi.mock("@/repositories/archive-repository", () => ({ createArchiveRepository: () => ({ get: mocks.get, readFile: mocks.readFile, listPage: async () => ({ archives: [], total: 0, workspace_id: "reading" }) }) }))
-vi.mock("@/hooks/use-app-access-context", () => ({ useAppAccess: () => ({ capabilities: {}, online: true }) }))
+vi.mock("@/hooks/use-app-access-context", () => ({ useAppAccess: () => ({ capabilities: { archive_mutation: true }, online: true }) }))
 vi.mock("@/hooks/use-archives", () => ({ useArchives: () => ({ archives: mocks.archives, refresh: mocks.refresh }) }))
 vi.mock("@/hooks/use-preferences", () => ({ usePreferences: () => ({ prefs: {}, update: mocks.updatePrefs }) }))
 vi.mock("@/hooks/use-task-sse", () => ({ useTaskSSE: vi.fn() }))
@@ -48,6 +49,23 @@ describe("text-only desktop reading", () => {
     expect(screen.getByRole("button", { name: "折叠侧栏" }).getAttribute("aria-expanded")).toBe("true")
     fireEvent.click(screen.getByRole("button", { name: "折叠侧栏" }))
     expect(screen.getByTestId("result-reading-workspace")).toBeTruthy()
+  })
+
+  it("puts the title, actions and source toggle into the shell row when available", async () => {
+    const target = document.createElement("div")
+    document.body.appendChild(target)
+    try {
+      const view = render(<ResultTitleTarget value={target}><ResultPageComplete archivePath={archive.path} taskId={null} /></ResultTitleTarget>)
+      expect(await screen.findByText("Summary text")).toBeTruthy()
+      expect(target.contains(screen.getByTitle("点击编辑标题"))).toBe(true)
+      expect(target.contains(screen.getByRole("button", { name: "更多操作" }))).toBe(true)
+      expect(target.contains(screen.getByRole("button", { name: "展开侧栏" }))).toBe(true)
+      expect(view.container.querySelector("[data-testid=result-source-bar]")).toBeNull()
+      fireEvent.click(screen.getByTitle("点击编辑标题"))
+      expect(target.contains(screen.getByRole("textbox", { name: "编辑标题" }))).toBe(true)
+    } finally {
+      target.remove()
+    }
   })
 
   it("uses one title editor when the embedded source sidebar is expanded", async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { isMediaFileName, parseSources, platformOf, removeSourceText, sourceKey } from "./source-input"
+import { isMediaFile, isMediaFileName, isSubtitleFileName, parseSources, platformOf, removeSourceText, sourceKey } from "./source-input"
 
 describe("parseSources", () => {
   it("reads one source per link and keeps only the link from share texts", () => {
@@ -50,6 +50,14 @@ describe("removeSourceText", () => {
 })
 
 describe("helpers", () => {
+  it("accepts standalone SRT and WebVTT files without relying on the browser MIME type", () => {
+    expect(isMediaFile({ type: "", name: "访谈.SRT" } as File)).toBe(true)
+    expect(isMediaFile({ type: "text/vtt", name: "讲座.vtt" } as File)).toBe(true)
+    expect(isSubtitleFileName("video.mp4")).toBe(false)
+    expect(isSubtitleFileName("notes.srt.exe")).toBe(false)
+    expect(parseSources("C:\\字幕\\演讲.VTT", { allowPaths: true }).entries[0]?.kind).toBe("path")
+  })
+
   it("names platforms and keys like the archive index", () => {
     expect(platformOf("https://www.xiaohongshu.com/explore/1")).toBe("xiaohongshu")
     expect(platformOf("https://x.com/a/status/1")).toBe("x")

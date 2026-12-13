@@ -191,15 +191,19 @@ class VLMService:
         frames: list[dict[str, Any]],
         context: dict[str, Any],
         binding: EndpointBinding | None = None,
+        *,
+        count_only: bool = False,
     ) -> dict[str, Any]:
         """Read all selected frames together. Return evidence, never voice identity."""
         from app.core.settings import get_runtime_settings
         from app.services.analysis.participant_evidence import (
-            PARTICIPANT_PROMPT, validate_participant_report,
+            COUNT_PROMPT, PARTICIPANT_PROMPT, validate_participant_report, validate_speaker_count,
         )
 
         if not 1 <= len(frames) <= 6:
             raise ValueError("参与者分析需要 1–6 张图片")
+        prompt = COUNT_PROMPT if count_only else PARTICIPANT_PROMPT
+        output_tokens = 320 if count_only else 2048
         identifiers = [frame["id"] for frame in frames]
         if len(set(identifiers)) != len(identifiers):
             raise ValueError("图片编号必须唯一")
@@ -213,9 +217,9 @@ class VLMService:
         context_tokens = int(binding.request_kwargs.get("ctx") or 16384)
         # UTF-8 bytes are a conservative text-token bound. Reserve visual tokens
         # for every frame, and reduce all images together if necessary.
-        text_reserve = len((PARTICIPANT_PROMPT + payload).encode("utf-8")) + 512
-        image_edge = next((edge for edge in (896, 672, 448)
-                           if text_reserve + len(frames) * math.ceil(edge / 28) ** 2 + 2048 <= context_tokens), None)
+        text_reserve = len((prompt + payload).encode("utf-8")) + 512
+        image_edge = next((edge for edge in ((560, 448, 336) if count_only else (896, 672, 448))
+                           if text_reserve + len(frames) * math.ceil(edge / 28) ** 2 + output_tokens <= context_tokens), None)
         if image_edge is None:
             raise ValueError("全部图片、带引用的全文证据及输出超出上下文预算；未丢弃任何图片或字幕证据")
         if binding.request_kwargs.get("local_engine") == "llama_cpp":
@@ -242,11 +246,12 @@ class VLMService:
                 raw_text = asyncio.run(call_coding_plan_cli(
                     str(binding.request_kwargs.get("provider_type") or ""),
                     model=binding.model,
-                    prompt=PARTICIPANT_PROMPT + "\n" + payload + "\n" + json.dumps([
+                    prompt=prompt + "\n" + payload + "\n" + json.dumps([
                         {"id": f["id"], "time": f["time"]} for f in frames
                     ]),
                     cli_path=str(binding.request_kwargs.get("cli_path") or ""),
                     timeout_sec=timeout,
+                    reasoning_effort=str(binding.request_kwargs.get("reasoning_effort") or ""),
                     image_paths=cli_images,
                 ))
             finally:
@@ -259,17 +264,19 @@ class VLMService:
                 request_options = {"extra_body": {"chat_template_kwargs": {"enable_thinking": False}},
                                    "response_format": {"type": "json_object"}, "temperature": 0.1}
             response = client.chat.completions.create(
-                model=model, max_tokens=2048, timeout=timeout,
-                messages=[{"role": "system", "content": PARTICIPANT_PROMPT},
+                model=model, max_tokens=output_tokens, timeout=timeout,
+                messages=[{"role": "system", "content": prompt},
                           {"role": "user", "content": content}],
                 **request_options,
             )
             if response.choices[0].finish_reason == "length":
                 raise ValueError("参与者联合分析输出被截断")
             raw_text = response.choices[0].message.content or ""
+        if count_only:
+            return {**validate_speaker_count(raw_text, frames), "model": binding.model}
         report = validate_participant_report(raw_text, frames, context)
         return {**report, "model": binding.model, "raw_output": raw_text,
-                "budget": {"context_tokens": context_tokens, "text_reserve": text_reserve, "image_edge": image_edge, "output_tokens": 2048},
+                "budget": {"context_tokens": context_tokens, "text_reserve": text_reserve, "image_edge": image_edge, "output_tokens": output_tokens},
                 "images": image_meta, "duration_ms": int((time.monotonic() - started) * 1000)}
 
     def describe_image(

@@ -23,7 +23,7 @@ from app.cli.submission import (
 def run(
     sources: list[str] = typer.Argument(None, help="媒体文件、目录、glob 或 URL，可指定多个"),
     no_sep: bool = typer.Option(False, "--no-sep", "--skip-separation", help="跳过人声分离"),
-    speakers: int = typer.Option(None, "--speakers", "-s", help="说话人数量（留空自动检测）"),
+    speakers: int = typer.Option(None, "--speakers", "-s", min=1, max=32, help="说话人数量（留空自动检测）"),
     hotwords: str = typer.Option(None, "--hotwords", "-w", help="热词，逗号分隔"),
     hotword: list[str] = typer.Option(None, "--hotword", help="热词，可重复"),
     force_asr: bool = typer.Option(False, "--force-asr", help="强制 ASR，忽略平台字幕"),
@@ -164,7 +164,7 @@ def run(
 def submit(
     sources: list[str] = typer.Argument(None, help="媒体文件、目录、glob 或 URL，可指定多个"),
     no_sep: bool = typer.Option(False, "--no-sep", "--skip-separation", help="跳过人声分离"),
-    speakers: int = typer.Option(None, "--speakers", "-s", help="说话人数量"),
+    speakers: int = typer.Option(None, "--speakers", "-s", min=1, max=32, help="说话人数量"),
     hotwords: str = typer.Option(None, "--hotwords", "-w", help="热词，逗号分隔"),
     hotword: list[str] = typer.Option(None, "--hotword", help="热词，可重复"),
     force_asr: bool = typer.Option(False, "--force-asr", help="强制 ASR"),

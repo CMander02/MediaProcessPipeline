@@ -26,6 +26,15 @@ describe("offline mixed library order", () => {
     const result = queryLocalArchives([older, file("newer", 12)], { ...query, include_folders: false })
     expect(result.archives.map((item) => item.path)).toEqual(["newer", "older"])
   })
+  it("matches child titles and filters folders by the same conditions as files", () => {
+    const subtitle = { ...file("演讲字幕", 12), folder_id: folder.id, has_video: false, metadata: { content_subtype: "subtitle" } }
+    const page = (search: string, media: string) => queryLocalArchives([subtitle, file("video", 13)], { ...query, media, search }, [folder])
+    expect(page("  演讲 ", "text").entries).toEqual([{ kind: "folder", id: folder.id }])
+    expect(page("", "video").entries).toEqual([{ kind: "archive", id: "video" }])
+    expect(page("folder", "video").total).toBe(0)
+    expect(page(" folder ", "all").total).toBe(1)
+    expect(queryLocalArchives([subtitle], { ...query, media: "text", unclassified: false }, [folder]).archives).toEqual([subtitle])
+  })
   it("places empty folders last and respects a named folder search", () => {
     const empty = { ...folder, last_processed_at: "", count: 0 }
     expect(queryLocalArchives([file("video", 12)], query, [empty]).entries?.at(-1)).toEqual({ kind: "folder", id: "folder" })

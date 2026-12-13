@@ -9,6 +9,10 @@ from typing import Any
 
 from app.core.source_normalization import normalize_source_input
 
+VIDEO_EXTENSIONS = {".mp4", ".mkv", ".avi", ".webm", ".mov", ".flv", ".wmv"}
+AUDIO_EXTENSIONS = {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".aac", ".opus", ".wma"}
+SUBTITLE_EXTENSIONS = {".srt", ".vtt"}
+
 
 @dataclass(frozen=True)
 class FlowStep:
@@ -78,6 +82,7 @@ class SourceFlow:
 
 
 FLOW_LABELS = {
+    "local_subtitle": "导入字幕",
     "url_webpage_note": "网页文本抽取",
     "url_platform_video_subtitle": "平台字幕优先",
     "url_platform_video_asr": "平台音视频 ASR",
@@ -89,6 +94,15 @@ FLOW_LABELS = {
 }
 
 FLOW_STEPS: dict[str, list[FlowStep]] = {
+    "local_subtitle": [
+        FlowStep("resolve", "识别字幕"),
+        FlowStep("download", "导入字幕"),
+        FlowStep("transcribe", "读取字幕"),
+        FlowStep("speaker_review", "确认说话人"),
+        FlowStep("polish", "润色字幕"),
+        FlowStep("analyze", "生成摘要与导图"),
+        FlowStep("archive", "归档"),
+    ],
     "url_webpage_note": [
         FlowStep("resolve", "识别网页"),
         FlowStep("download", "抽取正文"),
@@ -174,8 +188,21 @@ def resolve_source_flow(
         "url"
         if source.lower().startswith(("http://", "https://"))
         or re.fullmatch(r"(?:BV[0-9A-Za-z]{10}|av\d+)", source.strip(), re.IGNORECASE)
-        else _local_source_type(source)
+        else local_source_type(source)
     )
+    if source_type == "local_subtitle":
+        return _flow(
+            source_type=source_type,
+            platform="local",
+            branch="subtitle",
+            content_subtype="subtitle",
+            flow_id="local_subtitle",
+            ingestor="local",
+            requires_download=False,
+            try_subtitles=True,
+            requires_uvr=False,
+            preferred_asr_provider=None,
+        )
     if source_type != "url":
         media_subtype = "audio" if source_type == "local_audio" else "video"
         return _flow(
@@ -186,7 +213,7 @@ def resolve_source_flow(
             flow_id="url_media_asr",
             ingestor="local",
             requires_download=False,
-            try_subtitles=False,
+            try_subtitles=source_type == "local_video" and prefer_platform_subtitles and not force_asr,
             requires_uvr=source_type == "local_video",
             preferred_asr_provider=_preferred_asr(task_options),
         )
@@ -298,6 +325,8 @@ def flow_from_metadata(
     subtype = getattr(metadata, "content_subtype", None) or base.content_subtype
     media_type = str(getattr(metadata, "media_type", "") or "").lower()
 
+    if subtype == "subtitle":
+        return base
     if subtype == "image_note":
         flow_id = "url_image_note"
         branch = "note"
@@ -376,13 +405,20 @@ def _preferred_asr(task_options: dict[str, Any] | None) -> str | None:
     return str(value).strip() if value else None
 
 
-def _local_source_type(source: str) -> str:
+def local_source_type(source: str) -> str:
     suffix = Path(source).suffix.lower()
-    if suffix in {".mp4", ".mkv", ".avi", ".webm", ".mov"}:
+    if suffix in SUBTITLE_EXTENSIONS:
+        return "local_subtitle"
+    if suffix in VIDEO_EXTENSIONS:
         return "local_video"
-    if suffix in {".mp3", ".wav", ".flac", ".m4a", ".ogg"}:
+    if suffix in AUDIO_EXTENSIONS:
         return "local_audio"
     return "unknown"
+
+
+def local_media_type(source: str) -> str:
+    kind = local_source_type(source)
+    return "other" if kind == "local_subtitle" else kind.removeprefix("local_")
 
 
 def _content_subtype_from_url(source: str) -> str:

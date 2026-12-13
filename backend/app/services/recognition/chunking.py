@@ -240,7 +240,7 @@ class ASRChunker:
             str(wav_path),
         ]
         try:
-            subprocess.run(cmd, check=True, capture_output=True)
+            subprocess.run(cmd, check=True, capture_output=True, timeout=180)
         except FileNotFoundError as e:
             raise RuntimeError("ffmpeg not found in PATH; install FFmpeg for ASR chunking") from e
         except subprocess.CalledProcessError as e:
@@ -260,7 +260,7 @@ class ASRChunker:
             str(audio_path),
         ]
         try:
-            result = subprocess.run(cmd, check=True, capture_output=True, text=True, encoding="utf-8", errors="replace")
+            result = subprocess.run(cmd, check=True, capture_output=True, timeout=30, text=True, encoding="utf-8", errors="replace")
             return float(result.stdout.strip())
         except FileNotFoundError as e:
             raise RuntimeError("ffprobe not found in PATH; install FFmpeg for ASR chunking") from e

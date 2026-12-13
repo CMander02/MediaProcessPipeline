@@ -5,25 +5,28 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import re
 import subprocess
+import tempfile
 from pathlib import Path
 
 from app.core.atomic_file import atomic_write_text
 from app.core.pipeline_steps.state import PipelineStep, _raise_if_cancelled
+from app.core.workspace_lifecycle import run_in_thread
 from app.services.analysis.participant_evidence import extract_identity_evidence, frame_times
 
 logger = logging.getLogger(__name__)
 
 
-def _extract_frame(video: Path, directory: Path, timestamp: float) -> dict:
+def _extract_frame(video: Path, directory: Path, timestamp: float, width: int = 1280) -> dict:
     directory.mkdir(parents=True, exist_ok=True)
     identifier = f"frame:{timestamp:.2f}"
     path = directory / f"frame-{timestamp:.2f}.jpg"
     subprocess.run(
         ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
          "-protocol_whitelist", "file,pipe,crypto,data", "-ss", str(timestamp),
-         "-i", str(video), "-frames:v", "1", "-vf", "scale=1280:-2", str(path)],
+         "-i", str(video), "-frames:v", "1", "-vf", f"scale={width}:-2:force_original_aspect_ratio=decrease", str(path)],
         check=True, timeout=60, capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
@@ -32,6 +35,114 @@ def _extract_frame(video: Path, directory: Path, timestamp: float) -> dict:
 
 VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v"}
 AUDIO_EXTS = {".mp3", ".m4a", ".wav", ".flac", ".ogg", ".opus", ".aac"}
+
+
+def _distinct_samples(frames: list[dict]) -> list[dict]:
+    """A fixed podcast cover is a single observation even if sampled three times."""
+    try:
+        from PIL import Image, ImageChops, ImageStat
+    except ImportError:
+        Image = None
+
+    distinct = []
+    seen = []
+    for frame in frames:
+        path = Path(frame["path"])
+        if Image is None:
+            sample = path.read_bytes()
+            if sample in seen:
+                continue
+        else:
+            with Image.open(path) as image:
+                sample = image.convert("L").resize((56, 32))
+            # Ignore the small pixel differences caused by video compression.
+            if any(ImageStat.Stat(ImageChops.difference(sample, prev)).mean[0] < 1 for prev in seen):
+                continue
+        seen.append(sample)
+        distinct.append(frame)
+    return distinct
+
+
+async def estimate_visual_speaker_limit(ctx) -> None:
+    """Optionally look at three small frames before allocating ASR/diarization models."""
+    from app.core.model_router import resolve_asr_binding, resolve_vlm_binding
+    from app.core.pipeline_steps.state import _emit_timeline_event
+    from app.core.workflow import stage_enabled
+    from app.services.analysis.source_context import speaker_constraints
+    from app.services.analysis.vlm import get_vlm_service
+
+    options = ctx.task.options
+    if (not stage_enabled(ctx.task, "visual_speaker_count")
+            or not stage_enabled(ctx.task, "diarize") or options.get("disable_diarization")
+            or options.get("num_speakers") or not ctx.metadata):
+        return
+    video = Path(ctx.metadata.file_path or "")
+    duration = float(ctx.metadata.duration_seconds or 0)
+    if not video.is_file() or video.suffix.lower() not in VIDEO_EXTS:
+        return
+    if duration <= 0:
+        from app.services.recognition.chunking import ASRChunker
+
+        try:
+            duration = await asyncio.to_thread(ASRChunker().probe_duration, video)
+            ctx.metadata.duration_seconds = duration
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            return
+    if not math.isfinite(duration) or duration < 6:
+        return
+    exact, low, high = speaker_constraints(ctx.source_context, options)
+    if exact:
+        return
+    context = {"title": (ctx.metadata.title or "")[:120], "description": (ctx.metadata.description or "")[:180]}
+    report = {"status": "skipped"}
+    message = "未配置可用的视觉模型，按原有线索分离说话人"
+    try:
+        asr = resolve_asr_binding(ctx.rt, options)
+        if not asr.diarize or asr.provider == "moss_cpp":
+            return
+        binding = resolve_vlm_binding(ctx.rt)
+        if binding.configured and binding.enabled:
+            await _emit_timeline_event(ctx.task, "speaker.visual.started", stage="asr",
+                                       step_id="transcribe", message="抽取 3 帧估计发言人数")
+            with tempfile.TemporaryDirectory(dir=ctx.task_dir, prefix="speaker-sample-") as folder:
+                frames = []
+                for fraction in (0.12, 0.5, 0.87):
+                    await _raise_if_cancelled(ctx.task.id)
+                    frames.append(await run_in_thread(
+                        _extract_frame, video, Path(folder), round(duration * fraction, 2), 560,
+                    ))
+                await _raise_if_cancelled(ctx.task.id)
+                samples = await run_in_thread(_distinct_samples, frames)
+                if len(samples) >= 2:
+                    report = await run_in_thread(
+                        get_vlm_service().describe_participants, samples, context, binding, count_only=True,
+                    )
+                else:
+                    report = {"status": "skipped", "reason": "static_frames"}
+            limit = report.get("max_speakers")
+            if report.get("reason") == "static_frames":
+                message = "抽取的画面相同，跳过视觉估计"
+            elif not limit:
+                report["status"] = "uncertain"
+                message = "画面证据不足，沿用原有说话人范围"
+            elif (high and limit > high) or (low and limit < low):
+                report["status"] = "conflict"
+                message = "画面人数与素材信息冲突，沿用原有说话人范围"
+            else:
+                report["status"] = "applied"
+                ctx.source_context["speaker_count_hint"] = {
+                    "min": low or 1, "max": limit, "confidence": report["confidence"],
+                    "evidence": "多个全景出现相同的发言群体，仅作人数上限",
+                }
+                message = f"多个全景一致，本次按最多 {limit} 位说话人分离"
+    except Exception as exc:
+        logger.warning("Visual speaker estimate unavailable (%s)", type(exc).__name__)
+        report = {"status": "failed", "reason": type(exc).__name__}
+        message = "画面估计未完成，沿用原有说话人范围"
+    await _raise_if_cancelled(ctx.task.id)
+    ctx.metadata.extra["visual_speaker_count"] = report
+    await _emit_timeline_event(ctx.task, "speaker.visual.result", stage="asr",
+                               step_id="transcribe", message=message, data=report)
 
 
 def _audio_participants_from_context(
@@ -79,6 +190,10 @@ async def prepare_participant_evidence(ctx) -> None:
     if PipelineStep.POLISH in ctx.done or PipelineStep.ANALYZE in ctx.done:
         return
     metadata = ctx.metadata
+    # The lightweight count pass already used the user's image budget.
+    # Speaker review still has the transcript and metadata to identify participants.
+    if metadata.extra.get("visual_speaker_count") and not ctx.task.options.get("participant_evidence"):
+        return
     media_path = Path(metadata.file_path or "")
     suffix = media_path.suffix.lower()
     has_video_file = media_path.is_file() and suffix in VIDEO_EXTS

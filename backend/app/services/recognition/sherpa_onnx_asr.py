@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import re
-import subprocess
 import tempfile
 import time
 from pathlib import Path
@@ -271,7 +270,7 @@ class SherpaOnnxASRService:
                         }
                     )
                 batch_slices = [
-                    samples[round(ch.start * 16000):round(ch.end * 16000)].copy()
+                    samples[round(ch.start * 16000):round(ch.end * 16000)]
                     for ch in batch_chunks
                 ]
                 streams = []
@@ -512,34 +511,13 @@ class SherpaOnnxASRService:
 
     @staticmethod
     def _load_mono_16k(audio_file: Path) -> Any | None:
-        import numpy as np
+        from app.services.recognition.pcm import load_mono_16k
 
-        if audio_file.suffix.lower() == ".wav":
-            try:
-                import soundfile as sf
-
-                info = sf.info(str(audio_file))
-                if info.samplerate == 16000 and info.channels == 1 and info.frames > 0:
-                    data, _sr = sf.read(str(audio_file), dtype="float32", always_2d=False)
-                    return np.asarray(data, dtype=np.float32).reshape(-1)
-            except Exception:
-                pass
         try:
-            decoded = subprocess.run(
-                [
-                    "ffmpeg", "-v", "error",
-                    "-protocol_whitelist", "file,pipe,crypto,data",
-                    "-i", str(audio_file),
-                    "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "pipe:1",
-                ],
-                capture_output=True,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-            if decoded.returncode == 0 and decoded.stdout:
-                return np.frombuffer(decoded.stdout, dtype=np.float32)
-        except Exception:
-            logger.debug("Single-pass ffmpeg decode failed; falling back to per-chunk export", exc_info=True)
-        return None
+            return load_mono_16k(audio_file)
+        except (RuntimeError, OSError, ValueError):
+            logger.debug("Single-pass decode failed; falling back to per-chunk export", exc_info=True)
+            return None
 
     def _extract_chunk_segments(
         self,

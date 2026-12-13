@@ -6,7 +6,7 @@ import type {
   ServiceModelType,
 } from "./settings-schema"
 
-export type ModelProvider = LlmProvider | "siliconflow" | "sherpa_onnx" | "vlm" | "kb_embedding"
+export type ModelProvider = LlmProvider | "groq" | "siliconflow" | "sherpa_onnx" | "vlm" | "kb_embedding"
 
 export interface ModelRegistryEntry {
   value: string
@@ -100,6 +100,27 @@ export const MODEL_REGISTRY: ModelRegistryEntry[] = [
     stages: ["analyze", "polish", "summary", "mindmap"],
   },
   {
+    value: "whisper-large-v3-turbo",
+    label: "Whisper Large V3 Turbo",
+    provider: "groq",
+    capabilities: ["asr", "fast"],
+    stages: ["asr"],
+  },
+  {
+    value: "whisper-large-v3",
+    label: "Whisper Large V3",
+    provider: "groq",
+    capabilities: ["asr"],
+    stages: ["asr"],
+  },
+  {
+    value: "TeleAI/TeleSpeechASR",
+    label: "TeleSpeechASR",
+    provider: "siliconflow",
+    capabilities: ["asr"],
+    stages: ["asr"],
+  },
+  {
     value: "FunAudioLLM/SenseVoiceSmall",
     label: "SenseVoice Small",
     provider: "siliconflow",
@@ -163,6 +184,7 @@ const FREE_TEXT_PROVIDERS = new Set<ModelProvider>([
   "custom",
   "local",
   "siliconflow",
+  "groq",
   "sherpa_onnx",
   "vlm",
   "kb_embedding",

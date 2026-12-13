@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import io
 
 import httpx
@@ -64,6 +65,22 @@ def public_youtube_dl(options):
                 raise RequestError(str(exc), cause=exc) from exc
 
     class PublicYoutubeDL(yt_dlp.YoutubeDL):
+        @functools.cached_property
+        def cookiejar(self):
+            jar = super().cookiejar
+            if self.params.get("cookiefile") or self.params.get("cookiesfrombrowser"):
+                # A browser profile may include unrelated logins. Drop them before
+                # the public transport handles any requests, including redirects.
+                for cookie in list(jar):
+                    domain = cookie.domain.lstrip(".").lower()
+                    if domain not in {"youtube.com", "youtu.be"} and not domain.endswith((".youtube.com", ".youtu.be")):
+                        jar.clear(cookie.domain, cookie.path, cookie.name)
+            return jar
+
+        def save_cookies(self):
+            # The user's cookie file is read-only input, never a session store.
+            return None
+
         def build_request_director(self, handlers, preferences=None):
             # Do not leave a less strict handler available for fallback.
             return super().build_request_director([PublicRH], preferences)

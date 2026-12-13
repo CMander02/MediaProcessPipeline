@@ -55,6 +55,10 @@ export function ProviderTextInput({
       step={type === "number" ? 1 : undefined}
       aria-label={ariaLabel}
       defaultValue={value}
+      autoComplete={type === "password" ? "new-password" : undefined}
+      onFocus={(event) => {
+        if (type === "password" && /^\*{3,}\.\.\./.test(event.currentTarget.value)) event.currentTarget.select()
+      }}
       onBlur={(event) => {
         if (event.target.value !== value) onCommit(event.target.value)
       }}
@@ -148,11 +152,7 @@ export function ModelListLayout({
                   <span className="block truncate pb-0.5 text-xs leading-normal text-muted-foreground">{item.description}</span>
                 </span>
                 {item.status && (
-                  <span className={[
-                    "shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-medium",
-                    item.disabled ? "bg-muted text-foreground/80"
-                      : "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300",
-                  ].join(" ")}>
+                  <span className="shrink-0 rounded-full border bg-muted/60 px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
                     {item.status}
                   </span>
                 )}

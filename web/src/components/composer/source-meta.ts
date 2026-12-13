@@ -8,6 +8,7 @@ export interface SourceMeta {
   duration?: number | null
   subtitles?: string[]
   autoCaptions?: boolean
+  preferredCaption?: { lang: string; type: "cc" | "ai"; translated: boolean }
   collection?: BilibiliCollectionResult
 }
 
@@ -72,6 +73,7 @@ export function fetchSourceMeta(entry: SourceEntry, refresh = false): Promise<So
         duration: probe.duration ?? null,
         subtitles: probe.subtitles ?? [],
         autoCaptions: probe.auto_captions ?? false,
+        preferredCaption: probe.caption_choices?.[0],
       }), () => null)
     metaCache.set(entry.key, pending)
     void pending.then((result) => { if (!result) metaCache.delete(entry.key) })

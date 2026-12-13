@@ -460,12 +460,18 @@ def assign_task_speaker_cues(
     assignments: list[dict[str, Any]] | None = None,
     apply_preview: bool = False,
     preview_indices: list[int] | None = None,
+    expected_run_id: str | None = None,
     expected_srt: str | None = None,
 ) -> dict[str, Any]:
     with _write_lock:
         task = get_task_store().get(task_id)
         if task is None:
             raise LookupError("任务不存在")
+        from app.core.library import task_is_deleting
+        from app.core.queue import task_is_read_only
+
+        if task_is_read_only(task) or task_is_deleting(task):
+            raise SpeakerAssignmentConflict("当前文件只读或正在删除，无法修改人物")
         if task.status != "completed":
             raise SpeakerAssignmentConflict("请等待任务完成后修改人物")
         if preview_indices is not None and not apply_preview:
@@ -478,6 +484,7 @@ def assign_task_speaker_cues(
             "assignments": assignments or [],
             "apply_preview": apply_preview,
             "preview_indices": preview_indices,
+            **({"expected_run_id": expected_run_id} if expected_run_id is not None else {}),
         }
         if journal_path.is_file():
             journal = json.loads(journal_path.read_text(encoding="utf-8"))
@@ -504,6 +511,8 @@ def assign_task_speaker_cues(
             preview = read_task_json(task_id, directory, PREVIEW_FILE)
             if not preview:
                 raise LookupError("人物复核候选尚未生成")
+            if expected_run_id is not None and preview.get("run_id") != expected_run_id:
+                raise SpeakerAssignmentConflict("复核候选已更新，请重新打开核对")
             updates = _preview_assignments(preview, source, srt, cues, preview_indices)
         consumed = set(updates)
         for row in assignments or []:

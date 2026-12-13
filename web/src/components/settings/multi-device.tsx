@@ -50,7 +50,7 @@ export function MultiDeviceSettings({ settings, updateSetting, saving, saved, mo
     try {
       const result = await api.sync.pull()
       setPullMessage(result.enabled
-        ? `同步完成：更新 ${result.upserted} 项，删除 ${result.deleted} 项，跳过 ${result.skipped} 项。`
+        ? `同步完成：更新 ${result.upserted} 项，删除 ${result.deleted} 项，跳过 ${result.skipped} 项。${result.library_changed ? "文件夹和归属已更新。" : ""}`
         : result.reason === "self_workspace"
           ? "远程地址指向当前资料库，已跳过同步。"
           : "请先启用归档同步、下载文本归档，并填写远程服务器地址。")
@@ -103,7 +103,11 @@ export function MultiDeviceSettings({ settings, updateSetting, saving, saved, mo
         <p className="text-xs text-muted-foreground">电脑用节点 ID 标识本机。协调服务器填写节点 ID 后，只允许同一 ID 的电脑注册。接入多台电脑时，协调服务器必须将节点 ID 留空，并在下方选择默认优先节点。</p>
         {synchronizationSwitches.map(({ key, label, defaultValue }) => toggle(key, label, Boolean(settings[key] ?? defaultValue)))}
         {toggle("remote_execution_worker_enabled", "本机领取远程任务", Boolean(settings.remote_execution_worker_enabled))}
-        <p className="text-xs text-muted-foreground">默认同步文本、封面和图文配图。归档拉取不下载原始音视频。</p>
+        <div className="space-y-1 text-xs leading-5 text-muted-foreground">
+          <p>连接同一资料库的设备自动刷新文件夹。使用不同资料库时，向同一服务器推送和拉取变更。</p>
+          <p>同步包含虚拟文件夹、内容归属、固定封面和合集关联。移动内容只改变分类，磁盘上的位置保持不变。</p>
+          <p>默认同步文本、封面和图文配图。归档拉取不下载原始音视频。</p>
+        </div>
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" disabled={pulling || pushing} onClick={() => void pull()}>{pulling ? "拉取中…" : "立即拉取同步"}</Button>
           <Button variant="outline" disabled={pulling || pushing} onClick={() => void push()}>{pushing ? "推送中…" : "立即推送同步"}</Button>

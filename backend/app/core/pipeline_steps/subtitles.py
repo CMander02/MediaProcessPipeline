@@ -8,7 +8,7 @@ from app.core.logging_setup import log_event
 from app.core.pipeline_steps.artifacts import _write_text_artifact
 from app.core.pipeline_steps.state import _emit_timeline_event
 from app.services.recognition.subtitle_processor import parse_subtitle_file
-from app.services.recognition.subtitle_validation import validate_subtitle_timing
+from app.services.recognition.subtitle_validation import check_subtitle_file
 
 logger = logging.getLogger(__name__)
 
@@ -47,19 +47,14 @@ async def validate_platform_subtitles(task, task_dir: Path, subtitle: dict | Non
         metadata.extra["subtitle_diagnostics"] = subtitle.get("diagnostics") or []
     if not subtitle or not subtitle_tracks(subtitle):
         return None
+    standalone = getattr(metadata, "content_subtype", None) == "subtitle"
     accepted, checks = [], []
     diagnostics = list(subtitle.get("diagnostics") or [])
     for track in subtitle_tracks(subtitle):
-        try:
-            segments = parse_subtitle_file(track["path"], track.get("format") or "srt")
-            check = validate_subtitle_timing(segments, metadata.duration_seconds)
-        except (ValueError, OSError, TypeError, KeyError) as exc:
-            check = {
-                "valid": False,
-                "status": "rejected",
-                "reason": "parse_failed",
-                "error": str(exc),
-            }
+        check = check_subtitle_file(
+            track["path"], track.get("format") or "srt", metadata.duration_seconds,
+            standalone=standalone,
+        )
         descriptor = {key: value for key, value in track.items() if key != "path"}
         descriptor["filename"] = Path(track["path"]).name
         checks.append({**descriptor, "timing": check})
@@ -93,7 +88,11 @@ async def validate_platform_subtitles(task, task_dir: Path, subtitle: dict | Non
         rejected_tracks=len(checks) - len(accepted),
         video_duration=metadata.duration_seconds,
     )
-    if not accepted:
+    if standalone:
+        if not accepted:
+            raise ValueError("字幕无有效内容或时间码异常，请检查 UTF-8 编码的 SRT 或 VTT 文件")
+        metadata.duration_seconds = accepted[0]["validation"]["timing"]["last_end"]
+    elif not accepted:
         await _emit_timeline_event(
             task,
             "subtitle.duration_fallback",

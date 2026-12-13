@@ -38,11 +38,12 @@ from app.models.task import Task, TaskStatus, TaskType
 
 logger = logging.getLogger(__name__)
 
-CheckpointStep = Literal["speaker_review", "polish", "analyze"]
+CheckpointStep = Literal["speaker_review", "polish", "analyze", "summary"]
 _CHECKPOINT_PREREQUISITES = {
     "speaker_review": ["download", "separate", "transcribe"],
     "polish": ["download", "separate", "transcribe", "speaker_review"],
     "analyze": ["download", "separate", "transcribe", "speaker_review", "polish"],
+    "summary": ["download", "separate", "transcribe", "speaker_review", "polish"],
 }
 _ANALYSIS_OUTPUTS = (
     "summary.md", "summary.json", "mindmap.md", "mindmap.json", "detail.md", "analysis.json",
@@ -70,6 +71,8 @@ _SPEAKER_OUTPUTS = (
 
 
 def _checkpoint_outputs(task_dir: Path, from_step: CheckpointStep) -> list[Path]:
+    if from_step == "summary":
+        return []
     filenames = _ANALYSIS_OUTPUTS
     if from_step != "analyze":
         filenames += _POLISH_OUTPUTS
@@ -131,8 +134,11 @@ def _flush_gpu_models(*, force: bool = False) -> None:
     except Exception as e:
         log_event(logger, logging.WARNING, "gpu.asr.release_failed", error=e)
     try:
-        import torch
-        if torch.cuda.is_available():
+        import sys
+
+        # A cloud-only worker must not import PyTorch just to empty an unused cache.
+        torch = sys.modules.get("torch")
+        if torch is not None and torch.cuda.is_available():
             torch.cuda.empty_cache()
             log_event(logger, logging.INFO, "gpu.cuda_cache.cleared")
     except Exception as e:
@@ -365,6 +371,14 @@ class TaskQueue:
         self._remove_from_queue(self._download_queue, task_id)
         self._remove_from_queue(self._gpu_queue, task_id)
         self._remove_from_queue(self._postprocess_queue, task_id)
+        if (task.result or {}).get("_summary_origin"):
+            from app.core.pipeline_steps.summary import restore_finished_archive
+
+            running = self._running_tasks.get(task_id)
+            if running:
+                running.cancel()
+            await restore_finished_archive(task)
+            return True
         store.update_status(task_id, TaskStatus.CANCELLED, completed_at=datetime.now())
         if task.result and task.result.get("output_dir"):
             try:
@@ -413,7 +427,7 @@ class TaskQueue:
             flow=flow,
             completed_at=None,
         )
-        if task.result and task.result.get("output_dir"):
+        if task.result and task.result.get("output_dir") and not task.result.get("_summary_origin"):
             try:
                 from app.core.pipeline import update_metadata_status
                 update_metadata_status(Path(task.result["output_dir"]), "paused")
@@ -436,6 +450,7 @@ class TaskQueue:
     async def resume(
         self, task_id: UUID, *, force: bool = False,
         from_step: CheckpointStep | None = None, workflow: dict[str, bool] | None = None,
+        summary_focus: str | None = None,
     ) -> bool:
         """Resume a task by putting it back on the queue.
 
@@ -465,6 +480,10 @@ class TaskQueue:
         if task_is_deleting(task):
             return False
 
+        if summary_focus is not None and from_step != "summary":
+            raise ValueError("摘要侧重点仅适用于单独重写摘要")
+        if from_step == "summary" and workflow is not None:
+            raise ValueError("单独重写摘要时不能修改原任务的流程")
         if workflow is not None:
             from app.core.settings import get_runtime_settings
             from app.core.workflow import snapshot_workflow
@@ -473,7 +492,7 @@ class TaskQueue:
                 **task.options, "workflow": {**(task.options.get("workflow") or {}), **workflow},
             }, get_runtime_settings())
         if from_step is not None:
-            self._reset_checkpoint(task, from_step)
+            self._reset_checkpoint(task, from_step, summary_focus=summary_focus)
             await get_event_bus().publish(TaskEvent(task_id, "resumed", {"status": "queued"}))
             await self.advance_to_postprocess(task_id)
             return True
@@ -512,7 +531,7 @@ class TaskQueue:
             current_step=current_step,
             error=None,
         )
-        if task.result and task.result.get("output_dir"):
+        if task.result and task.result.get("output_dir") and not task.result.get("_summary_origin"):
             try:
                 from app.core.pipeline import update_metadata_status
                 update_metadata_status(Path(task.result["output_dir"]), "queued")
@@ -528,12 +547,16 @@ class TaskQueue:
 
     async def rerun_from_checkpoint(
         self, task_id: UUID, *, from_step: CheckpointStep | None = None,
-        workflow: dict[str, bool] | None = None,
+        workflow: dict[str, bool] | None = None, summary_focus: str | None = None,
     ) -> bool:
         """Queue an in-place checkpoint rerun from any durable stopped state."""
-        return await self.resume(task_id, force=True, from_step=from_step, workflow=workflow)
+        return await self.resume(
+            task_id, force=True, from_step=from_step, workflow=workflow, summary_focus=summary_focus,
+        )
 
-    def _reset_checkpoint(self, task: Task, from_step: CheckpointStep) -> None:
+    def _reset_checkpoint(
+        self, task: Task, from_step: CheckpointStep, *, summary_focus: str | None = None,
+    ) -> None:
         from app.core.artifacts import _write_lock, get_artifact_store
         from app.core.paths import managed_child
         from app.core.pipeline import update_metadata_status
@@ -567,39 +590,60 @@ class TaskQueue:
             if metadata is None:
                 raise ValueError("The checkpoint metadata is missing")
             parse_archive_metadata(metadata, task_dir.name)
-            raw = checkpoint("transcript.srt")
-            subtitle = (
-                None if has_checkpoint_cues(raw) else restore_checkpoint_srt(task_dir, metadata)
+            summary_only = from_step == "summary"
+            polished = (
+                checkpoint("transcript_polished.srt") if from_step in {"analyze", "summary"} else None
             )
-            if not has_checkpoint_cues(subtitle or raw):
+            use_polished = summary_only and has_checkpoint_cues(polished)
+            raw = None if use_polished else checkpoint("transcript.srt")
+            subtitle = (
+                None if use_polished or has_checkpoint_cues(raw)
+                else restore_checkpoint_srt(task_dir, metadata)
+            )
+            if not use_polished and not has_checkpoint_cues(subtitle or raw):
+                if summary_only:
+                    raise ValueError("找不到可用的润色字幕、原始字幕或平台字幕")
                 raise ValueError("A raw transcript or platform subtitle checkpoint is required")
-            polished = None
-            if from_step == "analyze":
-                polished = checkpoint("transcript_polished.srt")
-                if not has_checkpoint_cues(polished) and stage_enabled(task, "polish"):
-                    raise ValueError("A polished transcript is required; rerun from polish first")
+            if from_step == "analyze" and not has_checkpoint_cues(polished) and stage_enabled(task, "polish"):
+                raise ValueError("A polished transcript is required; rerun from polish first")
             if not (task_dir / "metadata.json").is_file():
                 artifacts.write(task.id, task_dir, "metadata.json", json.dumps(metadata))
-            if subtitle or not (task_dir / "transcript.srt").is_file():
+            if subtitle or (raw and not (task_dir / "transcript.srt").is_file()):
                 artifacts.write(task.id, task_dir, "transcript.srt", subtitle or raw)
             if polished and not (task_dir / "transcript_polished.srt").is_file():
                 artifacts.write(task.id, task_dir, "transcript_polished.srt", polished)
 
             task.result = {
                 **result, "output_dir": str(task_dir), "_checkpoint_rerun_from": from_step,
-                "_checkpoint_cleanup_pending": True,
             }
-            for key in ("analysis", "archive", "remote_sync"):
-                task.result.pop(key, None)
+            task.result.pop("_summary_focus", None)
+            task.result.pop("summary_rewrite", None)
+            task.result.pop("_checkpoint_cleanup_pending", None)
+            if summary_only:
+                if task.status == TaskStatus.COMPLETED:
+                    task.result["_summary_origin"] = {
+                        "steps": task.completed_steps, "flow": task.flow,
+                        "completed_at": task.completed_at.isoformat() if task.completed_at else None,
+                    }
+                if summary_focus and summary_focus.strip():
+                    task.result["_summary_focus"] = summary_focus.strip()
+            else:
+                task.result.pop("_summary_origin", None)
+                task.result["_checkpoint_cleanup_pending"] = True
+                for key in ("analysis", "archive", "remote_sync"):
+                    task.result.pop(key, None)
             if subtitle:
                 task.result["subtitle_source"] = "platform"
-            task.options.pop("speaker_repair", None)
+            if from_step in {"polish", "speaker_review"}:
+                task.result.pop("speaker_repair", None)
+            if not summary_only:
+                task.options.pop("speaker_repair", None)
             task.completed_steps = list(_CHECKPOINT_PREREQUISITES[from_step])
-            task.current_step = from_step
+            task.current_step = "analyze" if summary_only else from_step
             task.progress = self._checkpoint_progress(task.completed_steps)
             task.flow = None
             task.status = TaskStatus.QUEUED
-            task.message = "已重新排队，将基于已有文件断点续做"
+            task.message = "已排队，使用现有字幕重写摘要" if summary_only else "已重新排队，将基于已有文件断点续做"
             task.completed_at = None
             task.error = None
             task.updated_at = datetime.now()
@@ -609,9 +653,10 @@ class TaskQueue:
                 finish_checkpoint_cleanup(task)
             except (OSError, sqlite3.Error, ValueError) as exc:
                 log_event(logger, logging.WARNING, "queue.checkpoint_cleanup_deferred", error=exc)
-        update_metadata_status(task_dir, "queued")
+        if not task.result.get("_summary_origin"):
+            update_metadata_status(task_dir, "queued")
 
-    async def repair_speakers(self, task_id: UUID, mode: str) -> bool:
+    async def repair_speakers(self, task_id: UUID, mode: str, num_speakers: int | None = None) -> bool:
         """Run a speaker-only proposal through the existing serial GPU worker."""
         from uuid import uuid4
         from app.services.analysis.speaker_repair import repair_inputs
@@ -619,20 +664,26 @@ class TaskQueue:
         task = store.get(task_id)
         if not task or task_is_read_only(task) or task.status not in {TaskStatus.COMPLETED, TaskStatus.PAUSED, TaskStatus.FAILED, TaskStatus.CANCELLED}:
             return False
-        # Filling in speakers works on the finished transcript.
-        if mode == "auto" and task.status != TaskStatus.COMPLETED:
+        from app.core.library import task_is_deleting
+        if mode in {"auto", "audio"} and task.status != TaskStatus.COMPLETED:
             return False
-        if task_id in self._running_tasks:
+        if task_id in self._running_tasks or task_is_deleting(task):
             return False
+        if num_speakers is not None and (mode != "audio" or not 1 <= num_speakers <= 32):
+            raise ValueError("仅按声音复核时可以指定 1 至 32 位说话人")
         repair_inputs(task, mode)  # Validate before changing queue/task state.
         previous = task.options.get("speaker_repair", {})
         task.options = {**task.options, "speaker_repair": {
             "mode": mode, "run_id": str(uuid4()), "attempt": int(previous.get("attempt", 0)) + 1,
             "trigger": "user", "status": "queued",
+            "from_completed": task.status == TaskStatus.COMPLETED,
+            **({"num_speakers": num_speakers} if num_speakers is not None else {}),
         }}
         task.status = TaskStatus.QUEUED
         task.error = None
         task.completed_at = None
+        task.current_step = "speaker_review"
+        task.progress = 0.0
         task.message = "已排队，将补全待定字幕和人物姓名" if mode == "auto" else "已排队，将生成人物复核候选"
         store.save(task)
         await self.advance_to_postprocess(task_id)
@@ -658,6 +709,23 @@ class TaskQueue:
             task.options.setdefault('content_key', archive_content_key({
                 'metadata': self._read_task_metadata(task_dir), 'path': str(task_dir),
             }, task))
+            # Validate the only input of a subtitle-only job before discarding
+            # any output. A browser upload has left the staging directory.
+            from app.core.source_resolver import local_source_type
+            from app.core.pipeline_steps.sources import _looks_like_local_path
+            if (_looks_like_local_path(task.source) or task.source.startswith("upload://")) and (
+                local_source_type(task.source) == "local_subtitle"
+            ):
+                from app.services.recognition.subtitle_validation import check_subtitle_file
+                source = Path(task.source)
+                if not source.is_file():
+                    source = managed_child(task_dir / "subtitles" / source.name, task_dir)
+                check = await asyncio.to_thread(
+                    check_subtitle_file, source, source.suffix[1:].lower(), None, standalone=True,
+                )
+                if not check["valid"]:
+                    return False
+                task.source = str(source)
             # Drop generated outputs and their fallback copies; retain source media,
             # downloaded subtitles, metadata, and user files for the new run.
             generated = (
@@ -671,7 +739,7 @@ class TaskQueue:
                 "speaker_identity.checkpoint.json", "identity_evidence.checkpoint.json",
                 "speaker_repair.checkpoint.json", "speaker_repair.preview.json",
                 "polish.checkpoint.json",
-                ".asr-checkpoint.json", ".asr-checkpoint.tmp",
+                ".asr-checkpoint.json", ".asr-checkpoint.tmp", ".cloud-asr-checkpoint.json",
             )
             for filename in generated:
                 (task_dir / filename).unlink(missing_ok=True)
@@ -682,7 +750,6 @@ class TaskQueue:
                     path.unlink()
                     store.delete_artifact(task_id, path.relative_to(task_dir).as_posix())
             # Local staging sources may already have been moved into the archive.
-            from app.core.pipeline_steps.sources import _looks_like_local_path
             if _looks_like_local_path(task.source) and not Path(task.source).is_file():
                 local_source = task_dir / Path(task.source).name
                 if local_source.is_file():

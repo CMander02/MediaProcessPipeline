@@ -18,7 +18,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from app.core.atomic_file import atomic_write_text
 from app.core.database import get_task_store
@@ -36,7 +36,7 @@ from app.core.pipeline import (
 from app.core.queue import CheckpointStep, get_task_queue, task_is_read_only
 from app.core.security import filesystem_access_allowed
 from app.core.settings import get_runtime_settings
-from app.core.source_resolver import resolve_source_flow
+from app.core.source_resolver import local_media_type, resolve_source_flow
 from app.core.workspace_lifecycle import run_in_thread
 from app.models import Task, TaskBatchCreate, TaskCreate, TaskStatus
 from app.models.task import TaskImportItem, TaskImportResponse
@@ -72,6 +72,13 @@ def _prepare_task(task_create: TaskCreate, request: Request, source: str) -> tup
         options = snapshot_workflow(task_create.options, runtime)
     except ValidationError as exc:
         raise HTTPException(422, detail="Invalid workflow options") from exc
+    count = options.get("num_speakers")
+    if count is not None:
+        if isinstance(count, str) and count.isdecimal() and len(count) <= 2:
+            count = int(count)
+        if type(count) is not int or not 1 <= count <= 32:
+            raise HTTPException(422, detail="说话人数应为 1 到 32 的整数，自动判断时请留空")
+        options["num_speakers"] = count
     from app.core.remote_execution import KEY
     options.pop(KEY, None)
     if task_create.target_worker_id is not None:
@@ -99,11 +106,7 @@ def _prepare_task(task_create: TaskCreate, request: Request, source: str) -> tup
 
     if _looks_like_local_path(source):
         title = Path(source).stem
-        media_type = (
-            "video"
-            if Path(source).suffix.lower() in {".mp4", ".mkv", ".avi", ".webm", ".mov"}
-            else "audio"
-        )
+        media_type = local_media_type(source)
     else:
         title = str(task.id)
         media_type = "unknown"
@@ -162,7 +165,8 @@ async def _create_task(
     from app.core.task_import import detect_import_collection
     from app.core.database import task_write_transaction, _save_task_row
     from app.core.library import assign_import
-    await run_in_thread(detect_import_collection, source)
+    if not explicit_folder:
+        await run_in_thread(detect_import_collection, source)
     _initialize_task(task, metadata=metadata)
 
     store = get_task_store()
@@ -281,7 +285,11 @@ async def import_tasks(batch_create: TaskBatchCreate, request: Request):
         try:
             normalized = await run_in_thread(normalize_import_source, source)
             content_key = source_key(normalized)
-            if content_key and content_key.startswith('bilibili:'):
+            if (
+                "folder_id" not in batch_create.model_fields_set
+                and content_key not in selected_collection_destinations
+                and content_key and content_key.startswith("bilibili:")
+            ):
                 bv = content_key.split(':')[1]
                 if bv not in inspected_bvs:
                     inspected_bvs.add(bv)
@@ -523,6 +531,7 @@ async def resume_task(task_id: UUID):
 
 class CheckpointRerunRequest(BaseModel):
     from_step: CheckpointStep | None = None
+    summary_focus: str | None = Field(default=None, max_length=600)
     workflow: dict[str, bool] | None = None
 
 

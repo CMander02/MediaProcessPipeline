@@ -163,6 +163,11 @@ async def run_pipeline(
             or "asr"
         )
         context.has_subtitle = context.subtitle_source == "platform"
+        if scoped_rerun == "summary":
+            from app.core.pipeline_steps.summary import rewrite_summary
+
+            await rewrite_summary(context)
+            return
         context.restore_audio_paths()
         context.source_context = await _prepare_source_context(
             task, context.task_dir, context.metadata,
@@ -211,6 +216,8 @@ async def process_task(
 
     # Re-read from DB to get latest completed_steps
     task = store.get(task_id)
+    summary_only = (task.result or {}).get("_checkpoint_rerun_from") == "summary"
+    speaker_only = task.options.get("speaker_repair", {}).get("status") in {"queued", "running"}
     started_at = time.perf_counter()
     log_event(
         logger,
@@ -270,9 +277,22 @@ async def process_task(
             ]
             task.flow = flow
 
+        completion = {}
+        if speaker_only:
+            review = (task.result or {}).get("speaker_repair") or {}
+            message = {
+                "applied": "人物已补全",
+                "failed": "人物复核未完成，已有字幕已保留",
+                "needs_review": f"人物复核完成，{review.get('candidates', 0)} 条建议待核对",
+            }.get(review.get("status"), "人物复核完成")
+            completion = {"current_step": "archive", "message": message}
+        elif summary_only:
+            completion = {"current_step": "archive", "message": "摘要已更新"}
+
         store.update_status(
             task_id,
             TaskStatus.COMPLETED,
+            **completion,
             progress=1.0,
             result=task.result,
             completed_at=task.completed_at,
@@ -284,7 +304,8 @@ async def process_task(
         )
         from app.core.media_retention import cleanup_completed_task
 
-        cleanup_completed_task(task)
+        if not (summary_only or speaker_only):
+            cleanup_completed_task(task)
         await bus.publish(
             TaskEvent(
                 task_id,
@@ -314,13 +335,20 @@ async def process_task(
         )
         current = store.get(task_id) or task
         if current.status == TaskStatus.COMPLETED:
-            # A stopped speaker repair: the finished content stays as it was.
+            # A stopped archive edit has already restored the finished task.
             raise
         output_dir = current.result.get("output_dir") if current.result else None
         paused = current.status == TaskStatus.PAUSED
         final_status = TaskStatus.PAUSED if paused else TaskStatus.CANCELLED
         status_text = "paused" if paused else "cancelled"
-        update_metadata_status(Path(output_dir) if output_dir else None, status_text)
+        if (current.result or {}).get("_summary_origin"):
+            if not paused:
+                from app.core.pipeline_steps.summary import restore_finished_archive
+
+                await restore_finished_archive(current)
+                raise
+        else:
+            update_metadata_status(Path(output_dir) if output_dir else None, status_text)
         flow = current.flow or task.flow
         if flow:
             flow = dict(flow)
@@ -348,8 +376,12 @@ async def process_task(
         task.status = TaskStatus.FAILED
         task.error = str(e)
 
-        # Update metadata.json status to failed
         current = store.get(task_id) or task
+        if summary_only and (current.result or {}).get("_summary_origin"):
+            from app.core.pipeline_steps.summary import restore_finished_archive
+
+            await restore_finished_archive(current, error=str(e) or type(e).__name__)
+            return
         output_dir = current.result.get("output_dir") if current.result else None
         update_metadata_status(Path(output_dir) if output_dir else None, "failed")
         flow = current.flow or task.flow

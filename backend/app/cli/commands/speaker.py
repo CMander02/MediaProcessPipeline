@@ -168,10 +168,10 @@ def _wait_for_repair(api: MppClient, task_id: str) -> dict:
     return result
 
 
-def _repair(ref: str, mode: str, wait: bool) -> None:
+def _repair(ref: str, mode: str, wait: bool, num_speakers: int | None = None) -> None:
     api = client()
     task_id = _target_id(ref, api)
-    queued = api_call(lambda: api.repair_task_speakers(task_id, mode))
+    queued = api_call(lambda: api.repair_task_speakers(task_id, mode, num_speakers))
     if not wait:
         emit(queued, text=queued.get("message") or "Speaker repair queued.")
     elif mode == "auto":
@@ -195,13 +195,16 @@ def speaker_autofill(ref: str, wait: bool = typer.Option(False, "--wait")):
 @speaker_app.command("repair")
 def speaker_repair(
     ref: str,
-    mode: str = typer.Option("all", "--mode", help="failed/all"),
+    mode: str = typer.Option("all", "--mode", help="failed/all/audio"),
+    num_speakers: int | None = typer.Option(None, "--num-speakers", min=1, max=32),
     wait: bool = typer.Option(False, "--wait"),
 ):
     """运行人物复核并生成候选。"""
-    if mode not in {"failed", "all"}:
-        emit_error("invalid_repair_mode", "Choose --mode failed or all.", exit_code=2)
-    _repair(ref, mode, wait)
+    if mode not in {"failed", "all", "audio"}:
+        emit_error("invalid_repair_mode", "Choose --mode failed, all or audio.", exit_code=2)
+    if num_speakers is not None and mode != "audio":
+        emit_error("invalid_repair_mode", "--num-speakers requires --mode audio.", exit_code=2)
+    _repair(ref, mode, wait, num_speakers)
 
 
 @speaker_app.command("preview")

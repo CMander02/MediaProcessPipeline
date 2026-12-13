@@ -286,27 +286,6 @@ g.mpp-current-chapter > .markmap-foreign div { color: var(--primary); font-weigh
   padding-inline: var(--mpp-title-left) var(--mpp-title-right);
 }
 
-@media (768px <= width < 1400px) {
-  .mpp-title-bar-split {
-    display: block;
-    padding-inline: 0;
-  }
-
-  .mpp-title-bar-split > [data-title-bar-row] {
-    display: flex;
-    align-items: center;
-    min-height: 44px;
-    column-gap: 0.375rem;
-    padding-inline: var(--mpp-title-left) var(--mpp-title-right);
-  }
-
-  .mpp-title-bar-split > [data-title-bar-toolbar] {
-    padding-inline: 0.5rem;
-    -webkit-app-region: no-drag;
-    app-region: no-drag;
-  }
-}
-
 .collection-scrollbar {
   scrollbar-width: auto;
 }

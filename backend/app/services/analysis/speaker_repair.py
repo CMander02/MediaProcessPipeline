@@ -22,21 +22,32 @@ def repair_directory(task) -> Path:
 
 
 def repair_inputs(task, mode: str) -> dict:
-    if mode not in {"failed", "all", "auto"}:
+    if mode not in {"failed", "all", "auto", "audio"}:
         raise ValueError("不支持的人物复核模式")
     directory = repair_directory(task)
+
     def read_json(name):
-        path = directory / name
+        path = managed_child(directory / name, directory)
         return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
     metadata = read_json("metadata.json")
     extra = metadata.get("extra", {})
     source = next((directory / name for name in ("transcript_polished.srt", "transcript.srt") if (directory / name).is_file()), None)
     if source is None:
         raise ValueError("任务缺少字幕")
-    baseline = source.read_text(encoding="utf-8")
+    baseline = managed_child(source, directory).read_text(encoding="utf-8")
+    labeled = (source.name == "transcript_polished.srt" or extra.get("subtitle_source") == "asr"
+               or extra.get("raw_speaker_label_contract") == 1)
+    if mode == "audio":
+        from app.core.media_retention import archived_playback
+
+        media = archived_playback(directory, metadata)
+        if not media:
+            raise ValueError("归档中没有可用的音视频，请改用字幕复核")
+        if not get_runtime_settings().pyannote_model_path:
+            raise ValueError("请在设置里配置 Pyannote 说话人分离模型，或改用字幕复核")
+        return {"directory": directory, "baseline": baseline, "source_file": source.name,
+                "srt": baseline, "input_labeled": labeled, "media": media}
     if mode == "auto":
-        labeled = source.name == "transcript_polished.srt" or extra.get("subtitle_source") == "asr" \
-            or extra.get("raw_speaker_label_contract") == 1
         if not labeled:
             raise ValueError("这份字幕还没有人物标签，请先整理字幕")
         context = {**read_json("source_context.json"),
@@ -79,8 +90,8 @@ def repair_inputs(task, mode: str) -> dict:
                "participant_evidence": extra.get("participant_evidence", {})}
     return {"directory": directory, "baseline": baseline, "source_file": source.name,
             "srt": baseline, "context": context, "saved": None,
-            "caption": extra.get("speaker_source") == "subtitle_inference",
-            "input_labeled": source.name == "transcript_polished.srt" or extra.get("speaker_label_contract") == 1}
+            "caption": not labeled or extra.get("speaker_source") == "subtitle_inference",
+            "input_labeled": labeled}
 
 
 def _publish_auto_fill(task, value: dict, filled: str, report: dict, rows: list[dict]) -> dict:
@@ -186,6 +197,23 @@ async def run_auto_fill(task, progress=None) -> dict:
 
 
 async def run_speaker_repair(task) -> None:
+    intent = task.options["speaker_repair"]
+    try:
+        await _run_speaker_repair(task)
+    except Exception as exc:
+        if not intent.get("from_completed"):
+            raise
+        # A secondary review must not invalidate a previously completed archive.
+        import logging
+        logging.getLogger(__name__).warning("Speaker review failed for %s: %s", task.id, exc)
+        intent["status"] = "failed"
+        task.result = {**(task.result or {}), "speaker_repair": {
+            "status": "failed", "mode": intent["mode"], "error": str(exc),
+        }}
+        get_task_store().save(task)
+
+
+async def _run_speaker_repair(task) -> None:
     from app.core.atomic_file import atomic_write_text
     from app.core.pipeline_steps.state import PipelineStep, _raise_if_cancelled, _update_step_progress
     intent = task.options["speaker_repair"]
@@ -223,36 +251,45 @@ async def run_speaker_repair(task) -> None:
         await _raise_if_cancelled(task.id)
         await _update_step_progress(task, PipelineStep.SPEAKER_REVIEW, done / max(1, total),
                                     f"人物复核：{done}/{total} 批")
-    if value["caption"]:
-        report = await infer_subtitle_speakers(value["srt"], context=value["context"],
-            speaker_limit=task.options.get("num_speakers"), on_progress=progress,
-            input_labeled=value["input_labeled"], checkpoint_path=checkpoint, checkpoint_execution=intent)
-        proposed = apply_subtitle_speakers(value["srt"], report)
+    if intent["mode"] == "audio":
+        from app.core.workspace_lifecycle import run_in_thread
+        from app.services.analysis.audio_speaker_review import review_audio
+
+        await _raise_if_cancelled(task.id)
+        await _update_step_progress(task, PipelineStep.SPEAKER_REVIEW, 0.1, "重新分离说话人，保留现有字幕")
+        candidates, report = await run_in_thread(review_audio, value, intent.get("num_speakers"))
     else:
-        report = await review_speakers(value["srt"], context=value["context"],
-                                      on_progress=progress, checkpoint_path=checkpoint, checkpoint_execution=intent)
-        proposed = apply_speaker_changes(value["srt"], report["changes"])
+        if value["caption"]:
+            report = await infer_subtitle_speakers(value["srt"], context=value["context"],
+                speaker_limit=task.options.get("num_speakers"), on_progress=progress,
+                input_labeled=value["input_labeled"], checkpoint_path=checkpoint, checkpoint_execution=intent)
+            proposed = apply_subtitle_speakers(value["srt"], report)
+        else:
+            report = await review_speakers(value["srt"], context=value["context"],
+                                          on_progress=progress, checkpoint_path=checkpoint, checkpoint_execution=intent)
+            proposed = apply_speaker_changes(value["srt"], report["changes"])
+        old = {cue["index"]: cue for cue in _parse_srt(value["srt"])}
+        candidates = []
+        for cue in _parse_srt(proposed):
+            previous = old[cue["index"]]
+            old_name = _split_speaker_prefix(previous["text"])[0] if value["input_labeled"] else None
+            new_name = _split_speaker_prefix(cue["text"])[0]
+            if new_name and old_name != new_name:
+                candidates.append({"index": cue["index"], "timestamp": cue["timestamp"],
+                                   "old_speaker": old_name, "proposed_speaker": new_name,
+                                   "text": previous["text"]})
     await _raise_if_cancelled(task.id)
     if (directory / value["source_file"]).read_text(encoding="utf-8") != value["baseline"]:
         raise ValueError("复核期间字幕发生变化，候选结果没有覆盖当前字幕")
-    old = {cue["index"]: cue for cue in _parse_srt(value["srt"])}
-    candidates = []
-    for cue in _parse_srt(proposed):
-        previous = old[cue["index"]]
-        old_name = _split_speaker_prefix(previous["text"])[0] if value["input_labeled"] else None
-        new_name = _split_speaker_prefix(cue["text"])[0]
-        if old_name != new_name:
-            candidates.append({"index": cue["index"], "timestamp": cue["timestamp"],
-                               "old_speaker": old_name, "proposed_speaker": new_name,
-                               "text": previous["text"]})
     preview = {"version": 1, "run_id": intent["run_id"], "attempt": intent["attempt"],
-               "status": "needs_review", "source_file": value["source_file"],
+               "status": "needs_review", "mode": intent["mode"], "source_file": value["source_file"],
                "baseline_srt": value["baseline"], "input_srt": value["srt"],
                "index_scope": "raw_cues" if intent["mode"] == "failed" else "current_transcript",
                "candidates": candidates, "report": report,
                "message": "候选人物归属需在当前字幕中人工确认；摘要与已有字幕保持原状"}
     get_artifact_store().write(task.id, directory, "speaker_repair.preview.json", json.dumps(preview, ensure_ascii=False, indent=2))
     intent["status"] = "needs_review"
-    task.result = {**(task.result or {}), "speaker_repair": {"status": "needs_review", "candidates": len(candidates),
+    task.result = {**(task.result or {}), "speaker_repair": {"status": "needs_review", "mode": intent["mode"],
+                                                          "run_id": intent["run_id"], "candidates": len(candidates),
                                                           "preview": "speaker_repair.preview.json"}}
     get_task_store().save(task)

@@ -23,7 +23,7 @@ from app.core.pipeline_steps.speaker_review import (
     review_transcript_speakers,
 )
 from app.core.pipeline_steps.state import PipelineStep, _raise_if_cancelled, _update_step
-from app.core.pipeline_steps.transcript import _plain_text_from_srt, _user_language_hint
+from app.core.pipeline_steps.transcript import _plain_text_from_srt, _user_language_hint, summary_input, transcript_language
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +98,11 @@ async def postprocess(ctx: PipelineContext, *, finalize_archive: bool = True) ->
     if scoped_rerun and PipelineStep.SPEAKER_REVIEW in ctx.done:
         if PipelineStep.POLISH not in ctx.done:
             restore_reviewed_transcript(ctx)
-    elif stage_enabled(ctx.task, "speaker_review"):
+    elif stage_enabled(ctx.task, "speaker_review") and not (
+        ctx.metadata.content_subtype == "subtitle"
+        and any(segment.get("speaker") for segment in ctx.recognition_segments)
+        and not scoped_rerun
+    ):
         await review_transcript_speakers(ctx)
         await identify_transcript_speakers(ctx)
     else:
@@ -129,8 +133,10 @@ async def postprocess(ctx: PipelineContext, *, finalize_archive: bool = True) ->
                 reason="platform_subtitle_prepolished",
             )
         else:
+            from app.core.pipeline_steps.transcript_context import prepare_transcript_context
             from app.services.analysis.source_context import merge_hotwords
 
+            await prepare_transcript_context(ctx)
             hotwords = merge_hotwords(ctx.task.options.get("hotwords"), ctx.source_context)
             if hotwords and ctx.analysis:
                 existing = ctx.analysis.get("proper_nouns", []) or []
@@ -138,6 +144,7 @@ async def postprocess(ctx: PipelineContext, *, finalize_archive: bool = True) ->
             elif hotwords:
                 ctx.analysis = {"proper_nouns": hotwords}
             polish_context = dict(ctx.analysis)
+            polish_context["language"] = transcript_language(ctx.analysis, ctx.metadata.extra)
             ctx.polished = await polish_text(
                 ctx.reviewed_srt or ctx.srt,
                 context=polish_context,
@@ -216,7 +223,9 @@ async def postprocess(ctx: PipelineContext, *, finalize_archive: bool = True) ->
                 response_schema=CONTENT_SELECTION_RESPONSE_SCHEMA,
             )
 
-        if any(stage_enabled(ctx.task, stage) for stage in ("summary", "mindmap", "detail")):
+        if stage_enabled(ctx.task, "analyze") and any(
+            stage_enabled(ctx.task, stage) for stage in ("summary", "mindmap", "detail")
+        ):
             selected_source = await prepare_summary_source(
                 ctx.polished or ctx.reviewed_srt or ctx.srt or ctx.transcript,
                 {"title": ctx.metadata.title, **video_metadata}, ctx.source_context, select_call,
@@ -266,6 +275,7 @@ async def postprocess(ctx: PipelineContext, *, finalize_archive: bool = True) ->
         elif ctx.metadata.extra.get("detected_language"):
             ctx.analysis["language"] = ctx.metadata.extra["detected_language"]
         ctx.analysis = merge_analysis_with_source(ctx.analysis, ctx.source_context)
+        ctx.analysis["language"] = transcript_language(ctx.analysis, ctx.metadata.extra)
         if speakers:
             ctx.analysis["speakers_detected"] = len(speakers)
         user_language = _user_language_hint(ctx.analysis)
@@ -298,10 +308,15 @@ async def postprocess(ctx: PipelineContext, *, finalize_archive: bool = True) ->
             source_text=mindmap_text,
         )
         if stage_enabled(ctx.task, "summary"):
+            from app.services.analysis.transcript_context import topic_hints
+
+            summary_context = outline_guided_context(summary_context, ctx.mindmap)
+            if hints := topic_hints(ctx.analysis):
+                summary_context["transcript_hints"] = hints
             ctx.summary = await summarize_text(
-                _plain_text_from_srt(mindmap_text) if ctx.polished or ctx.srt else mindmap_text,
+                summary_input(mindmap_text, summary_context),
                 user_language=user_language,
-                source_context=outline_guided_context(summary_context, ctx.mindmap),
+                source_context=summary_context,
             )
         ctx.detail = canonicalize_text(results.get("detail", ""), ctx.source_context)
         await _raise_if_cancelled(ctx.task.id)

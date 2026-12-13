@@ -618,10 +618,14 @@ class TaskStore:
         JSON navigation trees, and analysis/summary payloads. Large media stays
         on disk.
         """
+        self.save_artifacts(task_id, [(filename, content, content_type)])
+
+    def save_artifacts(self, task_id: UUID | str, items: list[tuple[str, str, str]]) -> None:
+        """Commit the SQLite copies of related files together."""
         conn = _get_conn()
         now = datetime.now().isoformat()
         with _db_lock, conn:
-            conn.execute(
+            conn.executemany(
                 """
                 INSERT INTO task_artifacts
                     (task_id, filename, content_type, content, created_at, updated_at)
@@ -631,7 +635,7 @@ class TaskStore:
                     content = excluded.content,
                     updated_at = excluded.updated_at
                 """,
-                (str(task_id), filename, content_type, content, now, now),
+                [(str(task_id), name, kind, content, now, now) for name, content, kind in items],
             )
             conn.commit()
 

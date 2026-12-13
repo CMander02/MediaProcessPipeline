@@ -172,6 +172,17 @@ describe("SettingRow", () => {
     expect(onSave).toHaveBeenCalledTimes(1)
   })
 
+  it("can retry the same value when the server did not accept a save", async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined)
+    render(row(onSave))
+    const field = screen.getByRole("textbox", { name: "超时" })
+    fireEvent.change(field, { target: { value: "45" } })
+    fireEvent.blur(field)
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
+    fireEvent.keyDown(field, { key: "Enter" })
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(2))
+  })
+
   it("puts the saved value back on Escape", () => {
     const onSave = vi.fn().mockResolvedValue(undefined)
     render(row(onSave))

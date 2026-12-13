@@ -310,7 +310,7 @@ async def test_oauth_provider_model_payload_uses_cli_catalog(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("latest", ["gpt-5.6-luna", "gpt-6-astra"])
-async def test_oauth_model_sync_replaces_stale_aliases(monkeypatch, latest):
+async def test_codex_refresh_keeps_pins_distinct_from_the_floating_default(monkeypatch, latest):
     runtime = core_settings.RuntimeSettings(
         providers=[
             {
@@ -367,12 +367,45 @@ async def test_oauth_model_sync_replaces_stale_aliases(monkeypatch, latest):
 
     result = await settings_route.sync_provider_models("codex-oauth")
 
-    assert [model["model_id"] for model in result["models"]] == ["default"]
-    expected_label = "GPT-5.6 Luna (Max)" if latest == "gpt-5.6-luna" else f"CLI 当前默认模型（{latest}）"
-    assert result["models"][0]["display_name"] == expected_label
-    assert result["models"][0]["cli_model_name"] == latest
-    selected = patched[-1].runtime_model_bindings["polish"].model_id
-    assert selected == ("default" if latest == "gpt-5.6-luna" else "gpt-5.6-luna")
+    assert [model["model_id"] for model in result["models"]] == ["default", "gpt-5.6-luna"]
+    assert result["models"][0]["display_name"] == "跟随 Codex 默认模型"
+    assert not result["models"][0].get("cli_model_name")
+    assert patched[-1].runtime_model_bindings["polish"].model_id == "gpt-5.6-luna"
+    assert result["retained"] == ["gpt-5.6-luna"]
+
+
+@pytest.mark.asyncio
+async def test_codex_refresh_records_available_efforts_and_preserves_existing_preferences(isolated_settings_file, monkeypatch):
+    from app.core.model_router import resolve_llm_binding, resolve_vlm_binding
+
+    async def fake_fetch(_provider):
+        return {"catalog_source": "codex_cli", "data": [
+            {"id": "default"}, {"id": "new-model", "reasoning_levels": ["low", "high"]},
+            {"id": "user-choice", "reasoning_levels": ["low", "medium"]},
+        ]}
+
+    core_settings.patch_runtime_settings({
+        "providers": [{
+            "id": "codex-oauth", "provider_type": "codex_oauth",
+            "models": [{"model_id": "user-choice", "enabled": False,
+                        "default_params": {"reasoning_effort": "medium"}}],
+        }],
+    })
+    monkeypatch.setattr(settings_route, "_fetch_provider_models_payload", fake_fetch)
+    data = await settings_route.sync_provider_models("codex-oauth")
+    models = {model["model_id"]: model for model in data["models"]}
+    assert data["catalog_source"] == "codex_cli"
+    assert models["new-model"]["reasoning_levels"] == ["low", "high"]
+    assert not models["user-choice"]["enabled"]
+    assert models["user-choice"]["default_params"]["reasoning_effort"] == "medium"
+    rt = core_settings.patch_runtime_settings({"runtime_model_bindings": {
+        key: {"provider_id": "codex-oauth", "model_id": "new-model",
+              "capability": "vision" if key == "vision" else "llm"}
+        for key in ("summary", "vision")
+    }})
+    for binding in (resolve_llm_binding(rt, stage="summary"), resolve_vlm_binding(rt)):
+        assert binding.model == "new-model" and binding.configured
+        assert binding.request_kwargs["reasoning_effort"] == "low"
 
 
 def test_agy_cli_model_name_survives_provider_normalization():
@@ -936,3 +969,126 @@ def test_deleted_provider_ids_suppress_default_provider_regeneration(isolated_se
         "custom-embedding-default",
         "custom-vision-default",
     ]
+
+
+def test_cloud_settings_switch_and_mask_after_reload(isolated_settings_file):
+    from app.core.model_router import resolve_asr_binding
+
+    _write_config(isolated_settings_file, {"data_root": str(isolated_settings_file.parent / "data")})
+    core_settings._runtime_settings = core_settings._load_settings_from_file()
+    core_settings.patch_runtime_settings({"asr_provider": "groq"})
+    core_settings.patch_runtime_settings({"groq_api_key": "only-groq"})
+    updated = core_settings.patch_runtime_settings({"groq_asr_model": "whisper-large-v3"})
+    masked = settings_route._mask_settings(updated)
+    assert masked["groq_api_key"] == "*" * len("only-groq")
+    assert "only-groq" not in json.dumps(masked)
+    reloaded = core_settings._load_settings_from_file()
+    bound = resolve_asr_binding(reloaded)
+    assert bound.provider == "groq" and bound.configured and bound.api_key == "only-groq"
+    assert bound.model == "whisper-large-v3"
+    assert bound.request_kwargs["endpoint"] == "https://api.groq.com/openai/v1/audio/transcriptions"
+    updated = core_settings.patch_runtime_settings({
+        "asr_provider": "siliconflow", "siliconflow_api_key": "sf-test",
+        "siliconflow_asr_model": "TeleAI/TeleSpeechASR",
+    })
+    bound = resolve_asr_binding(updated)
+    assert bound.provider == "siliconflow" and bound.configured and bound.api_key == "sf-test"
+    assert bound.model == "TeleAI/TeleSpeechASR"
+    core_settings.patch_runtime_settings({"groq_api_key": ""})
+    assert not resolve_asr_binding(core_settings._load_settings_from_file(), {"asr_provider": "groq"}).configured
+
+
+def test_fresh_install_and_legacy_bindings_use_the_selected_provider_model(isolated_settings_file):
+    from app.core.model_router import resolve_llm_binding
+
+    fresh = core_settings.get_runtime_settings()
+    assert fresh.providers
+    assert fresh.runtime_model_bindings["summary"].model_id == fresh.anthropic_model
+    assert fresh.runtime_model_bindings["polish"].model_id == fresh.local_llm_name
+    assert not isolated_settings_file.exists()
+
+    data = fresh.model_dump()
+    data.update(llm_provider="openai", openai_api_key="test-key", openai_model="openai-summary")
+    # Affected legacy versions copied the model from a different provider.
+    data["runtime_model_bindings"].update({
+        "summary": {"provider_id": "openai", "model_id": fresh.deepseek_summary_model},
+        "analyze": {"provider_id": "anthropic", "model_id": fresh.deepseek_analyze_model},
+        "polish": {"provider_id": "local", "model_id": fresh.deepseek_polish_model},
+        "mindmap": {"provider_id": "codex-oauth", "model_id": fresh.deepseek_mindmap_model},
+    })
+    _write_config(isolated_settings_file, data)
+    repaired = core_settings._load_settings_from_file()
+    assert resolve_llm_binding(repaired, stage="summary").model == "openai/openai-summary"
+    assert repaired.runtime_model_bindings["analyze"].model_id == fresh.anthropic_model
+    assert repaired.runtime_model_bindings["polish"].model_id == fresh.local_llm_name
+    assert repaired.runtime_model_bindings["mindmap"].model_id == "default"
+    assert _read_config(isolated_settings_file) == data
+
+
+def test_proxy_registered_deepseek_model_is_not_migrated(isolated_settings_file):
+    data = core_settings.get_runtime_settings().model_dump()
+    model_id = data["deepseek_summary_model"]
+    provider = _by_id(data["providers"], "openai")
+    provider["models"].append({"model_id": model_id, "model_type": "llm"})
+    data["runtime_model_bindings"]["summary"] = {"provider_id": "openai", "model_id": model_id}
+    _write_config(isolated_settings_file, data)
+    current = core_settings._load_settings_from_file()
+    assert current.runtime_model_bindings["summary"].model_id == model_id
+
+
+def test_cli_provider_changes_follow_defaults_and_keep_separate_steps(isolated_settings_file):
+    from app.core.model_router import resolve_llm_binding
+
+    data = core_settings.get_runtime_settings().model_dump()
+    data["data_root"] = str(isolated_settings_file.parent / "library")
+    data["runtime_model_bindings"]["mindmap"] = {
+        "provider_id": "codex-oauth", "model_id": "default", "capability": "llm",
+    }
+    _write_config(isolated_settings_file, data)
+    core_settings._runtime_settings = core_settings._load_settings_from_file()
+
+    rt = core_settings.patch_runtime_settings({
+        "llm_provider": "openai", "polish_provider": "", "openai_api_key": "test-openai",
+        "openai_model": "new-llm", "openai_api_base": "https://example.test/v1",
+    })
+    for stage in ("analyze", "polish", "summary"):
+        bound = resolve_llm_binding(rt, stage=stage)
+        assert (bound.provider, bound.model) == ("openai", "openai/new-llm")
+        assert bound.configured and bound.api_key == "test-openai"
+    assert resolve_llm_binding(rt, stage="mindmap").transport == "codex_cli"
+    provider = _by_id(rt.model_dump()["providers"], "openai")
+    assert provider["api_key"] == "test-openai"
+    assert provider["api_base"] == "https://example.test/v1"
+    rt = core_settings.patch_runtime_settings({"providers": rt.model_dump()["providers"]})
+    assert rt.openai_model == "new-llm" and rt.openai_api_key == "test-openai"
+    rt = core_settings.patch_runtime_settings({"openai_model": "updated-llm"})
+    assert resolve_llm_binding(rt, stage="summary").model == "openai/updated-llm"
+    assert resolve_llm_binding(rt, stage="mindmap").transport == "codex_cli"
+
+
+@pytest.mark.parametrize("provider", ["deepseek", "openai", "anthropic"])
+@pytest.mark.parametrize("disabled", ["provider", "model", "removed"])
+def test_native_provider_switches_are_respected(isolated_settings_file, provider, disabled):
+    from app.core.model_router import resolve_llm_binding
+
+    core_settings.replace_runtime_settings_for_process(core_settings.RuntimeSettings(
+        data_root=str(isolated_settings_file.parent / "library"),
+    ))
+    rt = core_settings.patch_runtime_settings({
+        "llm_provider": provider, f"{provider}_api_key": "test-secret",
+    })
+    bound = resolve_llm_binding(rt, stage="summary")
+    assert bound.provider == provider and bound.configured
+    providers = rt.model_dump()["providers"]
+    record = _by_id(providers, provider)
+    if disabled == "removed":
+        updates = {"deleted_provider_ids": [provider]}
+    else:
+        if disabled == "model":
+            model_id = rt.runtime_model_bindings["summary"].model_id
+            next(model for model in record["models"] if model["model_id"] == model_id)["enabled"] = False
+        else:
+            record["enabled"] = False
+        updates = {"providers": providers}
+    rt = core_settings.patch_runtime_settings(updates)
+    assert not resolve_llm_binding(rt, stage="summary").configured

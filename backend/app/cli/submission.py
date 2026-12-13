@@ -14,23 +14,11 @@ from urllib.parse import urlsplit
 from app.cli.client import MppClient, MppClientError
 from app.cli.context import configure_cli_context, get_cli_context, route_to_configured_server
 from app.cli.output import emit_error, parse_assignments
+from app.core.source_resolver import AUDIO_EXTENSIONS, SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS
 
-MEDIA_EXTENSIONS = {
-    ".mp4",
-    ".mkv",
-    ".avi",
-    ".webm",
-    ".mov",
-    ".flv",
-    ".wmv",
-    ".mp3",
-    ".wav",
-    ".aac",
-    ".flac",
-    ".ogg",
-    ".m4a",
-    ".wma",
-}
+# Directory imports should not also create standalone tasks for video sidecars.
+MEDIA_EXTENSIONS = AUDIO_EXTENSIONS | VIDEO_EXTENSIONS
+INPUT_EXTENSIONS = MEDIA_EXTENSIONS | SUBTITLE_EXTENSIONS
 
 
 def _is_url(value: str) -> bool:
@@ -94,10 +82,10 @@ def expand_sources(
                         for child in iterator
                         if child.is_file() and child.suffix.lower() in MEDIA_EXTENSIONS
                     )
-                elif item.is_file() and item.suffix.lower() in MEDIA_EXTENSIONS:
+                elif item.is_file() and item.suffix.lower() in INPUT_EXTENSIONS:
                     expanded.append(str(item.resolve()))
             continue
-        if not path.is_file() and (path.is_absolute() or path.suffix.lower() in MEDIA_EXTENSIONS):
+        if not path.is_file() and (path.is_absolute() or path.suffix.lower() in INPUT_EXTENSIONS):
             emit_error(
                 "source_not_found", f"Local media source does not exist: {source}", exit_code=2
             )
@@ -160,7 +148,6 @@ def task_options(
             {
                 "api_flow": True,
                 "skip_separation": True,
-                "asr_provider": "siliconflow",
                 "asr_chunk_strategy": "ffmpeg",
                 "disable_diarization": True,
                 "disable_voiceprint": True,

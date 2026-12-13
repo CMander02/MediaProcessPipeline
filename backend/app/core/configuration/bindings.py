@@ -12,6 +12,7 @@ from app.core.configuration.registry import (
     _find_provider,
     _find_provider_model,
     _normalize_provider_id,
+    _provider_index,
 )
 
 
@@ -29,6 +30,23 @@ def _parse_binding_value(value: Any) -> tuple[str, str]:
         return "", text
     provider_id, model_id = text.split(":", 1)
     return _canonical_provider_id(provider_id), model_id.strip()
+
+
+def _llm_model(data: dict[str, Any], provider_id: str, stage_field: str) -> str:
+    """Choose a stage default from the selected provider's own model inventory."""
+    if provider_id == "deepseek":
+        return _str_value(data.get(stage_field))
+    if provider_id == "local":
+        return _str_value(data.get("local_llm_name")) or "Local LLM"
+    if provider_id in {"openai", "anthropic"} and data.get(f"{provider_id}_model"):
+        return _str_value(data[f"{provider_id}_model"])
+    if provider_id.startswith("custom-"):
+        for item in _coerce_custom_profiles(data.get("custom_llm_profiles")):
+            if _normalize_provider_id(item["id"]) == provider_id.removeprefix("custom-") and item.get("model"):
+                return item["model"]
+    provider = _provider_index(data.get("providers") or []).get(provider_id) or {}
+    return next((m["model_id"] for m in provider.get("models", [])
+                 if m.get("model_type") == "llm" and m.get("enabled", True)), "")
 
 
 def _default_runtime_model_bindings(data: dict[str, Any]) -> dict[str, dict[str, str]]:
@@ -65,20 +83,10 @@ def _default_runtime_model_bindings(data: dict[str, Any]) -> dict[str, dict[str,
             model_id = _str_value(
                 data.get("sherpa_model_id") or model_id or "qwen3-asr-0.6b-int8"
             ).strip()
-        elif provider_id == "siliconflow" and key == "asr":
-            model_id = _str_value(data.get("siliconflow_asr_model")).strip()
-        elif provider_id.startswith("custom-") and capability == "llm":
-            profile_id = provider_id.removeprefix("custom-")
-            profile = next(
-                (
-                    item
-                    for item in _coerce_custom_profiles(data.get("custom_llm_profiles"))
-                    if _normalize_provider_id(item["id"]) == profile_id
-                ),
-                None,
-            )
-            if profile:
-                model_id = profile.get("model", "")
+        elif provider_id in {"siliconflow", "groq"} and key == "asr":
+            model_id = _str_value(data.get(f"{provider_id}_asr_model")).strip()
+        elif capability == "llm":
+            model_id = _llm_model(data, provider_id, model_field)
         bindings[key] = _binding_record(provider_id, model_id, capability)
 
     purpose_aliases = {
@@ -99,7 +107,21 @@ def _default_runtime_model_bindings(data: dict[str, Any]) -> dict[str, dict[str,
     return bindings
 
 
-def _normalize_runtime_model_bindings(data: dict[str, Any]) -> None:
+def refresh_inherited_llm_bindings(data: dict[str, Any], changed: set[str]) -> None:
+    """Rebuild inherited selections after a flat CLI update, keeping stage overrides."""
+    if "runtime_model_bindings" in changed or not changed.intersection({
+        "llm_provider", "polish_provider", "local_llm_name", "openai_model", "anthropic_model",
+        "custom_model", "custom_active_profile_id", "custom_llm_profiles",
+        "deepseek_polish_model", "deepseek_analyze_model", "deepseek_summary_model", "deepseek_mindmap_model",
+    }):
+        return
+    current = data.get("runtime_model_bindings") or {}
+    for key, default in _default_runtime_model_bindings(data).items():
+        if default["capability"] == "llm" and current.get(key) == default:
+            current.pop(key)
+
+
+def _normalize_runtime_model_bindings(data: dict[str, Any], *, repair_legacy: bool = True) -> None:
     current = data.get("runtime_model_bindings")
     normalized = _default_runtime_model_bindings(data)
     if isinstance(current, dict):
@@ -117,6 +139,15 @@ def _normalize_runtime_model_bindings(data: dict[str, Any]) -> None:
             if key == "asr" and _canonical_provider_id(provider_id) in {"qwen3", "qwen3_gguf"}:
                 provider_id = "sherpa_onnx"
                 model_id = data.get("sherpa_model_id") or "qwen3-asr-1.7b-onnx"
+            # Older builds copied the DeepSeek stage name into unrelated providers.
+            # Accept a matching, registered name (e.g. an OpenAI-compatible proxy).
+            if (repair_legacy and spec and spec[2] == "llm"
+                    and provider_id in {"local", "openai", "anthropic", "codex-oauth",
+                                        "agy-oauth", "kimi-oauth", "qodercn-oauth"}
+                    and model_id and model_id == data.get(spec[1])):
+                provider = _provider_index(data.get("providers") or []).get(provider_id)
+                if not _find_provider_model(provider, model_id, "llm"):
+                    model_id = _llm_model(data, provider_id, spec[1])
             normalized[key] = _binding_record(provider_id, model_id, capability)
     data["runtime_model_bindings"] = normalized
 
@@ -158,14 +189,14 @@ def _sync_flat_from_runtime_model_bindings(data: dict[str, Any]) -> None:
             data["custom_active_profile_id"] = llm_provider.removeprefix("custom-")
 
     asr = binding("asr")
-    if asr.get("provider_id") in {"llama_cpp", "sherpa_onnx", "siliconflow"}:
+    if asr.get("provider_id") in {"llama_cpp", "sherpa_onnx", "siliconflow", "groq"}:
         data["asr_provider"] = asr["provider_id"]
         if asr["provider_id"] == "llama_cpp" and asr.get("model_id"):
             data["llama_asr_model_path"] = asr["model_id"]
         elif asr["provider_id"] == "sherpa_onnx" and asr.get("model_id"):
             data["sherpa_model_id"] = asr["model_id"]
-        elif asr["provider_id"] == "siliconflow" and asr.get("model_id"):
-            data["siliconflow_asr_model"] = asr["model_id"]
+        elif asr["provider_id"] in {"siliconflow", "groq"} and asr.get("model_id"):
+            data[f"{asr['provider_id']}_asr_model"] = asr["model_id"]
 
     vision = binding("vision")
     provider = _find_provider(data, vision.get("provider_id"))

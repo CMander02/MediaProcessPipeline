@@ -4,7 +4,8 @@ import { type LocalAsrModelsStatus } from "@/lib/api"
 import { type SharedSettingsProps, type LocalModelSettingsProps } from "./types"
 import { SelectSettingRow, SwitchSettingRow, AdvancedSettings, NumberSettingRow } from "./controls"
 import { workflowDefaults } from "@/lib/workflow"
-import { getRuntimeModelBindings } from "./registry-utils"
+import { useAppAccess } from "@/hooks/use-app-access-context"
+import { getProviderModels, getProviders, getRuntimeModelBindings } from "./registry-utils"
 import { DeviceSettingRow } from "./device-setting-row"
 
 export function AudioFlowControls({
@@ -176,12 +177,29 @@ export function AsrSettingsControls({
   saved,
   sherpaStatus,
 }: SharedSettingsProps & { sherpaStatus: LocalAsrModelsStatus | null }) {
-  const provider = String(settings.asr_provider ?? "llama_cpp")
+  const { capabilities } = useAppAccess()
+  const binding = getRuntimeModelBindings(settings).asr
+  const provider = binding?.provider_id || String(settings.asr_provider ?? "llama_cpp")
+  const remote = provider === "groq" || provider === "siliconflow"
+  const registered = getProviders(settings).find((item) => item.id === provider)
+  const models = registered ? getProviderModels(registered).filter((model) => model.enabled !== false && model.model_type === "asr") : []
+  const model = binding?.model_id || (provider === "groq"
+    ? settings.groq_asr_model ?? "whisper-large-v3-turbo"
+    : settings.siliconflow_asr_model ?? "FunAudioLLM/SenseVoiceSmall")
+  const key = provider === "groq" ? "groq_api_key" : "siliconflow_api_key"
   const installedCount = sherpaStatus?.models.filter((model) => model.installed && model.compatible).length ?? 0
 
   return (
     <div>
       <SettingsSection title="识别引擎" description="默认的识别服务和模型。">
+        {settings.audio_processing_flow === "moss" && (
+          <div className="flex flex-wrap items-center gap-2 rounded-md bg-muted/60 px-3 py-2 text-sm">
+            <span>当前使用 MOSS。下方设置只对标准语音识别生效。</span>
+            <Button size="sm" variant="outline" onClick={() => updateSetting("audio_processing_flow", "asr")}>
+              切换到标准语音识别
+            </Button>
+          </div>
+        )}
         <SelectSettingRow
           label="ASR 服务"
           value={provider}
@@ -189,7 +207,11 @@ export function AsrSettingsControls({
         >
           <option value="llama_cpp">llama.cpp（本地 Qwen3-ASR）</option>
           <option value="sherpa_onnx">Sherpa ONNX（本地）</option>
-          <option value="siliconflow">SiliconFlow</option>
+          {capabilities?.workflow_version !== 1 && <option value="groq">Groq · Whisper</option>}
+          <option value="siliconflow">SiliconFlow · 硅基流动</option>
+          {!remote && !["sherpa_onnx", "llama_cpp"].includes(provider) && (
+            <option value={provider}>{registered?.name || provider}</option>
+          )}
         </SelectSettingRow>
 
         {provider === "llama_cpp" ? (
@@ -256,15 +278,33 @@ export function AsrSettingsControls({
               onChange={(value) => updateSetting("sherpa_device", value)}
             />
           </>
+        ) : remote ? (
+          <>
+            <SelectSettingRow label="语音识别模型" value={model}
+              onChange={(next) => updateSetting(provider + "_asr_model", next)}>
+              {!models.some((item) => item.model_id === model) && <option value={model}>{model}</option>}
+              {models.map((item) => <option key={item.model_id} value={item.model_id}>{item.display_name || item.model_id}</option>)}
+            </SelectSettingRow>
+            <SettingRow label={provider === "groq" ? "Groq API Key" : "硅基流动 API Key"} settingKey={key}
+              value={String(registered?.api_key || settings[key] || "")} masked
+              placeholder="填写服务商提供的密钥" onSave={updateSetting} saving={saving} saved={saved} />
+            <p className="text-xs leading-5 text-muted-foreground">
+              需要识别时，音频将分段上传到 {provider === "groq" ? "Groq" : "硅基流动"}。
+              {provider === "groq" ? "默认每段 5 分钟，使用接口返回的时间戳。" : "默认每段 30 秒。接口只返回文字时，按分段标记时间。"}
+              遇到限流会自动重试。失败后从断点继续可复用已识别的片段。
+            </p>
+            <AdvancedSettings>
+              <SettingRow label="API 地址" settingKey={provider + "_api_base"}
+                value={String(registered?.api_base ?? settings[provider + "_api_base"] ?? "")}
+                onSave={updateSetting} saving={saving} saved={saved} />
+              <NumberSettingRow label="最大分段（秒）" settingKey={provider + "_asr_max_chunk_sec"}
+                fallback={provider === "groq" ? 300 : 30} {...{ settings, updateSetting, saving, saved }} />
+              <NumberSettingRow label="超时（秒）" settingKey={provider + "_asr_timeout_sec"}
+                fallback={120} {...{ settings, updateSetting, saving, saved }} />
+            </AdvancedSettings>
+          </>
         ) : (
-          <SettingRow
-            label="模型"
-            settingKey="siliconflow_asr_model"
-            value={String(settings.siliconflow_asr_model ?? "FunAudioLLM/SenseVoiceSmall")}
-            onSave={updateSetting}
-            saving={saving}
-            saved={saved}
-          />
+          <p className="text-sm text-muted-foreground">当前使用自定义接口的 {binding?.model_id}。可在「各步骤的模型」中切换，在「模型服务商」中编辑地址和密钥。</p>
         )}
       </SettingsSection>
 

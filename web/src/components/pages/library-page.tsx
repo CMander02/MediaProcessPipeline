@@ -6,6 +6,7 @@ import { LIBRARY_LIST_QUERY } from "@/components/app-shell/navigation"
 import { useArchivePage } from "@/hooks/use-archive-page"
 import { useListPosition } from "@/hooks/use-view-position"
 import { archiveCacheScope } from "@/lib/archive-cache-scope"
+import { publishLibraryFacets } from "@/lib/library-facets"
 import { useActiveTasks } from "@/hooks/use-active-tasks"
 import { archiveQueryFilters, libraryStateFromParams, rememberLibraryArchive, useLibraryControls } from "@/hooks/use-library-controls"
 import { useLibraryDirectory } from "@/hooks/use-library-directory"
@@ -57,7 +58,11 @@ function SplitViewGroup({ folderId, all = false, filters, active, onOpen, onFirs
   const { folders: directoryFolders } = useLibraryDirectory()
   const folderNames = new Map(directoryFolders.map((folder) => [folder.id, folder.name]))
   const scope = all ? {} : folderId ? { folder_id: folderId } : { unclassified: true, include_folders: !!renderFolder }
-  const { archives, folders = EMPTY_FOLDERS, entries, loading, error, refresh, indexing, hasMore, loadingMore, loadMore } = useArchivePage({ page: 1, page_size: 40, ...archiveQueryFilters(filters), ...scope }, "split")
+  const { archives, folders = EMPTY_FOLDERS, entries, facets, loading, error, refresh, indexing, hasMore, loadingMore, loadMore } = useArchivePage({ page: 1, page_size: 40, ...archiveQueryFilters(filters), ...scope }, "split")
+  const selectedFolder = useLibraryControls().folder
+  useEffect(() => {
+    if (folderId === selectedFolder) publishLibraryFacets(facets)
+  }, [facets, folderId, selectedFolder])
   const { online, capabilities } = useAppAccess()
   const canMove = online && capabilities.archive_mutation
   const [moveKeys, setMoveKeys] = useState<string[] | null>(null)
@@ -133,10 +138,10 @@ function SplitViewGroup({ folderId, all = false, filters, active, onOpen, onFirs
                 platform={resolveArchivePlatform(archive.metadata)}
                 uploader={typeof archive.metadata.uploader === "string" ? archive.metadata.uploader : null}
                 sourceUrl={typeof archive.metadata.source_url === "string" ? archive.metadata.source_url : null}
-                mediaLabel={archive.has_video ? "视频" : archive.has_image ? "图文" : archive.metadata.content_subtype === "text_note" ? "正文" : "音频"}
+                mediaLabel={archive.has_video ? "视频" : archive.has_image ? "图文" : archive.metadata.content_subtype === "subtitle" ? "字幕" : archive.metadata.content_subtype === "text_note" ? "正文" : "音频"}
                 isVideo={archive.has_video}
                 isImageNote={archive.has_image || archive.metadata.content_subtype === "image_note"}
-                isTextNote={archive.metadata.content_subtype === "text_note"}
+                isTextNote={archive.metadata.content_subtype === "text_note" || archive.metadata.content_subtype === "subtitle"}
                 variant="mini"
               />
             )}

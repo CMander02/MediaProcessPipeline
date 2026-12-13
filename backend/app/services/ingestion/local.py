@@ -1,7 +1,10 @@
 """Local file subtitle and metadata discovery."""
 
+import json
 import logging
+import subprocess
 import xml.etree.ElementTree as ET
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 
@@ -13,44 +16,98 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 
-def find_local_subtitle(video_path: str | Path) -> dict | None:
-    """
-    Search for SRT subtitle files in the same directory as the video.
-
-    Checks patterns:
-      - {stem}.srt
-      - {stem}_中文.srt
-      - {stem}.zh.srt
-      - {stem}.zh-CN.srt
-
-    Returns:
-        {"subtitle_path": str, "subtitle_lang": str, "subtitle_format": "srt"} or None
-    """
+def _sidecar_candidates(video_path: str | Path) -> Iterator[dict]:
+    """Prefer labelled Chinese sidecars over unlabelled and English captions."""
     video = Path(video_path)
-    parent = video.parent
-    stem = video.stem
+    for suffix, lang in (
+        (".zh-Hans", "zh-Hans"), (".zh-CN", "zh-CN"), (".zh", "zh"), ("_中文", "zh"),
+        (".zh-Hant", "zh-Hant"), (".zh-TW", "zh-TW"), ("", "unknown"), (".en", "en"),
+    ):
+        for fmt in ("srt", "vtt"):
+            path = video.with_name(f"{video.stem}{suffix}.{fmt}")
+            if path.is_file():
+                yield {
+                    "subtitle_path": str(path),
+                    "subtitle_lang": lang,
+                    "subtitle_format": fmt,
+                }
 
-    # Priority order for subtitle search
-    patterns = [
-        (f"{stem}.srt", "zh"),
-        (f"{stem}_中文.srt", "zh"),
-        (f"{stem}.zh.srt", "zh"),
-        (f"{stem}.zh-CN.srt", "zh"),
-        (f"{stem}.zh-Hans.srt", "zh"),
-        (f"{stem}.en.srt", "en"),
-    ]
 
-    for filename, lang in patterns:
-        sub_path = parent / filename
-        if sub_path.exists():
-            logger.info(f"Found local subtitle: {sub_path}")
-            return {
-                "subtitle_path": str(sub_path),
-                "subtitle_lang": lang,
-                "subtitle_format": "srt",
-            }
+def find_local_subtitle(video_path: str | Path) -> dict | None:
+    return next(_sidecar_candidates(video_path), None)
 
-    return None
+
+def local_captions(video: Path, directory: Path, *, sidecar: Path | None) -> tuple[float, dict | None]:
+    """Probe local streams once. Only extract text, never image-based subtitles."""
+    from app.services.recognition.subtitle_validation import check_subtitle_file
+
+    result = subprocess.run(
+        ["ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe,crypto,data",
+         "-show_entries", "format=duration:stream=index,codec_name:stream_tags=language,title",
+         "-select_streams", "s", "-of", "json", str(video)],
+        capture_output=True, check=True, timeout=30,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    info = json.loads(result.stdout)
+    duration = float(info.get("format", {}).get("duration") or 0)
+    tracks = []
+
+    def add_track(path: Path, lang: str, engine: str) -> bool:
+        fmt = path.suffix[1:]
+        tracks.append({"lang": lang, "type": "cc", "format": fmt,
+                       "path": str(path), "source_engine": engine})
+        return check_subtitle_file(path, fmt, duration)["valid"]
+
+    def copy_sidecar(candidate: dict) -> bool:
+        lang, fmt = candidate["subtitle_lang"], candidate["subtitle_format"]
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"local.{lang}.{fmt}"
+        try:
+            path.write_bytes(Path(candidate["subtitle_path"]).read_bytes())
+        except OSError:
+            return False
+        return add_track(path, lang, "sidecar")
+
+    # Reject a broken external file before deciding whether to extract embedded text.
+    candidates = list(_sidecar_candidates(sidecar)) if sidecar else []
+    accepted = any(copy_sidecar(c) for c in candidates if c["subtitle_lang"].startswith("zh"))
+    for stream in info.get("streams", []):
+        if accepted:
+            break
+        if stream.get("codec_name") not in {"subrip", "mov_text", "webvtt", "ass", "ssa"}:
+            continue
+        tags = stream.get("tags") or {}
+        lang = str(tags.get("language", "")).lower().split("-")[0]
+        title = str(tags.get("title", ""))
+        if lang not in {"zh", "chi", "zho", "cmn", "yue"} and not any(
+            label in title for label in ("中文", "简体", "簡體", "繁体", "繁體", "中字")
+        ):
+            continue
+        directory.mkdir(parents=True, exist_ok=True)
+        suffix = f".{int(stream['index'])}" if any(t["source_engine"] == "embedded" for t in tracks) else ""
+        path = directory / f"embedded.zh{suffix}.srt"
+        try:
+            subprocess.run(
+                ["ffmpeg", "-v", "error", "-y", "-protocol_whitelist", "file,pipe,crypto,data",
+                 "-i", str(video), "-map", f"0:{int(stream['index'])}", "-c:s", "srt", str(path)],
+                check=True, timeout=60, capture_output=True,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except subprocess.SubprocessError:
+            continue
+        accepted = add_track(path, "zh", "embedded")
+    if not accepted:
+        for candidate in candidates:
+            if not candidate["subtitle_lang"].startswith("zh") and copy_sidecar(candidate):
+                break
+    if not tracks:
+        return duration, None
+    chosen = tracks[-1]
+    return duration, {
+        "tracks": tracks, "subtitle_engine": chosen["source_engine"],
+        "subtitle_path": chosen["path"], "subtitle_lang": chosen["lang"],
+        "subtitle_format": chosen["format"],
+    }
 
 
 def parse_nfo(video_path: str | Path) -> dict | None:

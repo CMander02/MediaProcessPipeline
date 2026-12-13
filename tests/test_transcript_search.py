@@ -70,6 +70,41 @@ def test_search_finds_substrings_in_any_language(library: Path):
     assert [(group["title"], group["count"]) for group in short["groups"]] == [("一期播客", 1)]
 
 
+def test_cold_searches_share_schema_and_report_pending_scan(library: Path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, Event
+
+    service = TranscriptSearchService(library)
+    resume = Event()
+    started = Event()
+    refresh = service.refresh
+
+    def delayed_scan():
+        started.set()
+        assert resume.wait(15)
+        refresh()
+
+    monkeypatch.setattr(service, "refresh", delayed_scan)
+    together = Barrier(6, timeout=15)
+
+    def cold_search(_):
+        together.wait()
+        return service.search("人工智能")
+
+    try:
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            results = list(pool.map(cold_search, range(6)))
+        assert started.is_set()
+        assert all(r["indexing"] and r["groups"] == [] for r in results)
+    finally:
+        resume.set()
+        if service._thread:
+            service._thread.join(timeout=15)
+    ready = service.search("人工智能")
+    assert not ready["indexing"]
+    assert len(ready["groups"]) == 2
+
+
 def test_search_matches_speakers(library: Path):
     service = TranscriptSearchService(library)
     service.refresh()

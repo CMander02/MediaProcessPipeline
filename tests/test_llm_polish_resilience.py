@@ -99,6 +99,62 @@ def test_polish_constraints_restore_cue_fields_and_prevent_speaker_invention():
     assert constrained[1]["text"] == "[SPEAKER_00] 润色内容。"
 
 
+@pytest.mark.parametrize("source, changed", [
+    ("沒有這種感覺，對", "這種感覺，對。"),
+    ("It is not ready.", "It is ready."),
+    ("只能放三天，温度保持在 2.5 度", "只能放三天，温度保持在 25 度。"),
+    ("他们使用 BF 训练模型", "他们使用 BF16 训练模型。"),
+    ("每次只发送这一段字幕", "每次只发送这一段字幕，每次只发送这一段字幕。"),
+])
+def test_polish_repairs_changes_to_facts_and_new_repetition(source, changed):
+    from app.services.analysis.transcript_outputs import _valid_polished_segments
+
+    row = _srt_segment(1, "[A] " + source)
+    assert _valid_polished_segments([{**row, "text": "[A] " + changed}], [row]) == []
+    assert _valid_polished_segments([{**row, "text": "[A] " + source + "！"}], [row])
+
+
+def test_polish_keeps_real_replies_and_punctuation_repair_cannot_rewrite():
+    from app.services.analysis.transcript_outputs import _valid_polished_segments
+
+    raw = [_srt_segment(1, "[A] 非常重要非常重要"), _srt_segment(2, "[B] 非常重要非常重要")]
+    punctuation = [{**r, "text": r["text"] + "！"} for r in raw]
+    assert _valid_polished_segments(punctuation, raw, punctuation_only=True) == punctuation
+    assert _valid_polished_segments(
+        [{**raw[0], "text": "[A] 非常重要。"}], raw, punctuation_only=True,
+    ) == []
+
+
+@pytest.mark.asyncio
+async def test_polish_repairs_shifted_text_even_when_all_indexes_are_present(monkeypatch):
+    service = LLMService()
+    raw = [
+        _srt_segment(1, "[甲] 前半句还没说完"),
+        _srt_segment(2, "[乙] 后面才开始讨论标点恢复"),
+        _srt_segment(3, "[甲] 对"),
+    ]
+    requests = []
+
+    async def fake_call(prompt, **kwargs):
+        batch = service._parse_srt(
+            prompt.split("## 待润色的字幕片段\n", 1)[1].split("\n\n请直接", 1)[0]
+        )
+        requests.append([row["index"] for row in batch])
+        if len(requests) == 1:
+            return json.dumps([
+                {**raw[0], "text": "[甲] 前半句还没说完，后面才开始讨论标点恢复。"},
+                {**raw[1], "text": "[乙] 对。"},
+                {**raw[2], "text": "[甲] 对。"},
+            ], ensure_ascii=False)
+        return "[]"  # failed repair must retain the source, never the shifted text
+
+    monkeypatch.setattr(service, "_call", fake_call)
+    polished = await service.polish_with_context_parallel(_srt(raw), {})
+    assert requests == [[1, 2, 3], [1, 2]]
+    assert polished.count("后面才开始讨论标点恢复") == 1
+    assert "[乙] 后面才开始讨论标点恢复" in polished
+
+
 def test_parse_polish_response_accepts_concatenated_json_strings():
     service = LLMService()
     original = [_srt_segment(1, "原文")]
@@ -686,3 +742,14 @@ async def test_polish_resumes_from_disk_checkpoint_without_recomputing_completed
     assert [segment["text"] for segment in service._parse_srt(resumed)] == [
         segment["text"] for segment in segments
     ]
+
+
+def test_summary_requires_valid_json_and_consolidates_repeated_points():
+    from app.services.analysis.llm import LLMService
+
+    for bad in ("model unavailable", "{}", '{"tldr": " "}', '{"tldr": "x", "topics": "topic"}'):
+        with pytest.raises(ValueError):
+            LLMService._validated_summary(bad)
+    assert LLMService._validated_summary(
+        '{"tldr":"一项发现","key_facts":["依据", " 依据 ", ""]}'
+    )["key_facts"] == ["依据"]

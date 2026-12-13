@@ -93,6 +93,7 @@ async def capabilities(request: Request):
         "authenticated": request_is_authenticated(request, settings.api_token),
         "compute_capabilities": (await run_in_threadpool(detect_compute_capabilities)).as_dict(),
         "url_submission": True,
+        "workflow_version": 2,
         "browser_file_upload": True,
         "browser_folder_upload": True,
         "task_control": True,

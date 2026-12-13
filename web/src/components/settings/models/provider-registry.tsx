@@ -35,6 +35,7 @@ import { SettingsSaveErrors } from "../save-errors"
 import { type RegistrySettingsProps, type ModelListItem } from "./types"
 import {
   getProviders,
+  getRuntimeModelBindings,
   getDeletedProviderIds,
   providerMatchesFilters,
   normalizeProvider,
@@ -42,6 +43,7 @@ import {
   normalizeProviderModel,
   createProvider,
   isOAuthProvider,
+  missingProviderKey,
   providerTypeLabel,
   oauthSessionNote,
   getModelCapabilities,
@@ -65,10 +67,11 @@ export function RegistrySettings({
   saving,
   saved,
   preferredProviderId,
+  onModelsSynced,
   updateSettings,
 }: RegistrySettingsProps) {
   const [query, setQuery] = useState("")
-  const [selectedId, setSelectedId] = useState(preferredProviderId || "deepseek")
+  const [selectedId, setSelectedId] = useState(preferredProviderId || getRuntimeModelBindings(settings).summary?.provider_id || "deepseek")
   const [isAddingModelFor, setIsAddingModelFor] = useState("")
   const [newModelId, setNewModelId] = useState("")
   const [newModelType, setNewModelType] = useState<ServiceModelType>("llm")
@@ -176,16 +179,21 @@ export function RegistrySettings({
 
   const syncModels = async (providerId: string) => {
     setMessage(null)
+    setCatalogLoading(true)
     try {
-      await pendingProviderSave.current
+      if (await pendingProviderSave.current === false) return
       const result = await api.settings.syncProviderModels(providerId)
-      const saved = await saveProviders((current) => current.map((provider) =>
-        provider.id === providerId ? normalizeProvider(result.provider) : provider,
-      ))
-      if (!saved) return
-      setMessage(`已同步 ${result.models.length} 个模型`)
+      onModelsSynced(normalizeProvider(result.provider))
+      setModelCatalog(null)
+      const source = result.catalog_source === "codex_cache"
+        ? "未能直接刷新，使用 Codex 本机缓存。"
+        : result.catalog_source === "codex_cli" ? "已读取 Codex CLI 模型目录。" : ""
+      const retained = result.retained?.length ? `保留了目录外的 ${result.retained.length} 个模型。` : ""
+      setMessage(`${source}新增 ${result.added ?? result.models.length} 个模型。${retained}${result.catalog_source ? "已选步骤保持不变。" : ""}`)
     } catch (error) {
       setMessage(error instanceof Error ? error.message : String(error))
+    } finally {
+      setCatalogLoading(false)
     }
   }
 
@@ -264,6 +272,8 @@ export function RegistrySettings({
         <ProviderDetailPanel
           key={activeProvider.id}
           provider={activeProvider}
+          modelSetup={activeProvider.provider_type === "codex_oauth" &&
+            <CodexAssignment provider={activeProvider} settings={settings} updateSettings={updateSettings} busy={catalogLoading || Boolean(saving.providers)} />}
           isAddingModel={isAddingModelFor === activeProvider.id}
           newModelId={newModelId}
           newModelType={newModelType}
@@ -296,6 +306,7 @@ export function RegistrySettings({
 
 function ProviderDetailPanel({
   provider,
+  modelSetup,
   isAddingModel,
   newModelId,
   newModelType,
@@ -320,6 +331,7 @@ function ProviderDetailPanel({
   onCheckOAuthStatus,
 }: {
   provider: ProviderConfig
+  modelSetup: ReactNode
   isAddingModel: boolean
   newModelId: string
   newModelType: ServiceModelType
@@ -346,6 +358,7 @@ function ProviderDetailPanel({
   const models = getProviderModels(provider)
   const oauthProvider = isOAuthProvider(provider)
   const providerName = provider.name || provider.id
+  const audioOnly = models.length > 0 && models.every((model) => model.model_type === "asr")
   const [editingModel, setEditingModel] = useState<string | null>(null)
   const [confirmingRemove, setConfirmingRemove] = useState(false)
 
@@ -471,7 +484,7 @@ function ProviderDetailPanel({
               </div>
             </ProviderFormRow>
             <p className="text-xs leading-5 text-muted-foreground xl:col-span-2">
-              复用本机 CLI 的 OAuth 登录与 Coding Plan 配额，凭据由 CLI 自己保存和刷新。
+              先在执行任务的设备上用同一系统账号登录对应的 CLI，再点「检测 OAuth」。凭据由 CLI 保存和刷新。
               {oauthSessionNote(provider)}
               {oauthStatus?.current_model ? ` 当前模型：${oauthStatus.current_model}` : ""}
             </p>
@@ -479,17 +492,14 @@ function ProviderDetailPanel({
         ) : (
           <>
             <ProviderFormRow label="接口模式">
-              <ProviderTextInput
-                fieldKey={`${provider.id}-api-mode`}
-                value={provider.api_mode || "chat_completions"}
-                onCommit={(value) => onUpdateProvider(provider.id, { api_mode: value })}
-              />
+              <p className="flex min-h-8 items-center text-sm">{audioOnly ? "语音转写 · /audio/transcriptions" : "按模型类型选择接口"}</p>
             </ProviderFormRow>
             <ProviderFormRow label="API 地址" className="xl:col-span-2">
               <ProviderTextInput
                 fieldKey={`${provider.id}-api-base`}
+                ariaLabel="API 地址"
                 value={provider.api_base || ""}
-                onCommit={(value) => onUpdateProvider(provider.id, { api_base: value })}
+                onCommit={(value) => onUpdateProvider(provider.id, { api_base: value.trim() })}
                 placeholder="https://api.example.com/v1"
               />
             </ProviderFormRow>
@@ -497,11 +507,16 @@ function ProviderDetailPanel({
               <ProviderTextInput
                 fieldKey={`${provider.id}-api-key`}
                 type="password"
+                ariaLabel="API Key"
                 value={provider.api_key || ""}
-                onCommit={(value) => onUpdateProvider(provider.id, { api_key: value })}
+                onCommit={(value) => onUpdateProvider(provider.id, { api_key: value.trim() })}
                 placeholder="API Key"
               />
             </ProviderFormRow>
+            <p className="text-xs leading-5 text-muted-foreground xl:col-span-2">
+              填写服务商的基础地址和密钥。{audioOnly ? "选择语音模型后，识别时会上传分段音频。" : "使用 OpenAI 兼容接口时，基础地址通常以 /v1 结尾。"}
+              点「浏览可用模型」选择需要的模型，也可以手动添加模型 ID。
+            </p>
           </>
         )}
       </div>
@@ -515,10 +530,17 @@ function ProviderDetailPanel({
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" variant="outline" size="sm" onClick={onFetchModels} disabled={catalogLoading} className="h-8">
-              {catalogLoading ? "获取中..." : "获取模型"}
-            </Button>
-            <Button type="button" variant="outline" size="sm" onClick={onSyncModels} className="h-8">同步模型</Button>
+            {oauthProvider ? (
+              <Button type="button" variant="outline" size="sm" onClick={onSyncModels} disabled={catalogLoading || saveStatus === "保存中…"} className="h-8">
+                {catalogLoading ? "正在更新…" : "更新模型列表"}
+              </Button>
+            ) : <>
+              <Button type="button" variant="outline" size="sm" onClick={onFetchModels} disabled={catalogLoading} className="h-8">
+                {catalogLoading ? "正在读取…" : "浏览可用模型"}
+              </Button>
+              {modelCatalog && !modelCatalog.error &&
+                <Button type="button" variant="outline" size="sm" disabled={catalogLoading} onClick={onSyncModels} className="h-8">全部加入配置</Button>}
+            </>}
             <Button type="button" variant="outline" size="sm" onClick={onToggleAddModel} className="h-8 gap-1.5">
               <HugeiconsIcon icon={PlusSignIcon} className="h-3.5 w-3.5" />
               添加模型
@@ -526,6 +548,10 @@ function ProviderDetailPanel({
           </div>
         </div>
 
+        <p className="text-xs leading-5 text-muted-foreground">
+          启用模型后，前往<a className="mx-1 font-medium text-primary hover:underline" href="#/settings?group=pipeline&section=models">各步骤的模型</a>选择它负责的任务。
+        </p>
+        {modelSetup}
         {modelCatalog && (
           <ProviderModelCatalogPanel
             catalog={modelCatalog}
@@ -564,6 +590,55 @@ function ProviderDetailPanel({
           </div>
         )}
       </section>
+    </div>
+  )
+}
+
+const CODEX_STEPS = ["analyze", "summary", "mindmap", "vision"] as const
+
+function CodexAssignment({ provider, settings, updateSettings, busy }: {
+  provider: ProviderConfig
+  settings: Settings
+  updateSettings: RegistrySettingsProps["updateSettings"]
+  busy: boolean
+}) {
+  const bindings = getRuntimeModelBindings(settings)
+  const models = getProviderModels(provider).filter((model) => model.enabled !== false && model.model_type === "llm")
+  const [selected, setSelected] = useState("")
+  const current = bindings.summary?.provider_id === provider.id ? bindings.summary.model_id : ""
+  const entry = models.find((model) => model.model_id === selected)
+    ?? models.find((model) => model.model_id === current && current !== "default")
+    ?? models.find((model) => model.model_id === "gpt-6.2-sol")
+    ?? models[0]
+  const applied = entry && CODEX_STEPS.every((key) =>
+    bindings[key]?.provider_id === provider.id && bindings[key].model_id === entry.model_id)
+  const assign = async () => {
+    if (!entry) return
+    await updateSettings((latest) => {
+      const next = { ...getRuntimeModelBindings(latest) }
+      for (const key of CODEX_STEPS) {
+        next[key] = { provider_id: provider.id, model_id: entry.model_id, capability: key === "vision" ? "vision" : "llm" }
+      }
+      return { runtime_model_bindings: next }
+    })
+  }
+  return (
+    <div className="space-y-2 rounded-lg bg-muted/50 p-3">
+      <p className="text-sm font-medium">分析、摘要、导图与画面理解</p>
+      {entry && <div className="flex flex-wrap gap-2">
+        <OptionSelect value={entry.model_id} onValueChange={setSelected} aria-label="四个步骤的 Codex 模型" className="min-w-0 flex-1">
+          {models.map((model) => <option key={model.model_id} value={model.model_id}>
+            {[model.display_name || model.model_id, model.default_params?.reasoning_effort].filter(Boolean).join(" · ")}
+          </option>)}
+        </OptionSelect>
+        <Button type="button" size="sm" disabled={applied || busy || provider.enabled === false} onClick={() => void assign()}>
+          {applied ? "已应用" : "应用到这四步"}
+        </Button>
+      </div>}
+      <p className="text-xs leading-5 text-muted-foreground">
+        点「更新模型列表」读取执行设备上的 Codex 目录。选择固定型号后，更新列表会保留它。
+        字幕润色单独设置，选择云端模型会分批发送字幕。
+      </p>
     </div>
   )
 }
@@ -611,7 +686,9 @@ function providerListItem(provider: ProviderConfig): ModelListItem {
     badge: providerBadge(provider),
     icon: providerIcon(provider),
     disabled: provider.enabled === false,
-    status: provider.enabled === false ? "已停用" : `${enabledModels}/${models.length}`,
+    status: provider.enabled === false ? "已停用"
+      : missingProviderKey(provider) ? "未填密钥"
+        : models.length ? `${enabledModels}/${models.length}` : "无模型",
     searchText: [
       provider.id,
       provider.name,

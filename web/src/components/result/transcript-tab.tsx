@@ -288,6 +288,7 @@ export function TranscriptTab({
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey || event.key.toLowerCase() !== "f") return
+      if (event.defaultPrevented || event.isComposing || document.querySelector('[role="dialog"][data-state="open"]')) return
       if (!containerRef.current || containerRef.current.offsetParent === null) return
       event.preventDefault()
       setSearchOpen(true)
@@ -432,7 +433,7 @@ export function TranscriptTab({
   )
 
   return (
-    <div ref={containerRef} className="flex h-full min-h-0 flex-col">
+    <div ref={containerRef} data-transcript-find className="flex h-full min-h-0 flex-col">
       {saveError && <p role="alert" className="px-3 pt-2 text-xs text-destructive">{saveError}</p>}
 
       {/* Toolbar: where you are, language, find, chapters */}

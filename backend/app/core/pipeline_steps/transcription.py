@@ -32,8 +32,6 @@ from app.core.pipeline_steps.transcript import (
     _is_transcript_too_short_for_uvr_fallback,
     _render_recognition_srt,
     _require_audio_file,
-    _save_all_tracks_as_transcripts,
-    _select_polish_track,
 )
 from app.core.workspace_lifecycle import run_in_thread
 from app.models import Task
@@ -200,11 +198,33 @@ async def transcribe(ctx: PipelineContext) -> None:
     from app.services.analysis.source_context import source_context_to_analysis
     from app.services.preprocessing import separate_vocals
     from app.services.recognition import transcribe_audio
-    from app.services.recognition.subtitle_processor import process_subtitles
+    from app.core.pipeline_steps.subtitle_fast_path import load_platform_transcript
+
+    if ctx.has_subtitle and PipelineStep.TRANSCRIBE not in ctx.done:
+        from app.core.pipeline_steps.subtitles import subtitle_tracks, validate_platform_subtitles
+
+        # The download stage already checked in-memory tracks. Checking that filtered
+        # list again would erase information about rejected alternatives. Recheck
+        # files restored from disk before using a checkpoint.
+        tracks = subtitle_tracks(ctx.platform_subtitle or {})
+        if not tracks or not all(
+            (track.get("validation") or {}).get("timing", {}).get("valid") for track in tracks
+        ):
+            ctx.platform_subtitle = await validate_platform_subtitles(
+                ctx.task, ctx.task_dir, ctx.platform_subtitle, ctx.metadata,
+            )
+        ctx.has_subtitle = ctx.platform_subtitle is not None
+        ctx.source_flow = await _update_flow_from_metadata(
+            ctx.task, ctx.source_flow, ctx.metadata,
+            has_subtitle=ctx.has_subtitle, force_asr=ctx.force_asr,
+            current_step="transcribe",
+        )
 
     # Speaker-count evidence must be available before acoustic clustering.
     # Switch GPU ownership explicitly when tagging metadata between ASR jobs.
     preparing_asr = PipelineStep.TRANSCRIBE not in ctx.done and not ctx.has_subtitle
+    if preparing_asr and ctx.source_type == "local_subtitle":
+        raise ValueError("找不到原始字幕文件，请重新导入 SRT 或 VTT")
     if preparing_asr:
         from app.core.queue import _release_transcription_models
         await asyncio.to_thread(_release_transcription_models)
@@ -217,22 +237,14 @@ async def transcribe(ctx: PipelineContext) -> None:
     if preparing_asr:
         from app.core.queue import _release_local_llm_runtime
         from app.services.analysis.llm import offload_local_llm
-        await asyncio.to_thread(_release_local_llm_runtime)
-        await asyncio.to_thread(offload_local_llm)
+        from app.core.pipeline_steps.participant_evidence import estimate_visual_speaker_limit
+
+        try:
+            await estimate_visual_speaker_limit(ctx)
+        finally:
+            await asyncio.to_thread(_release_local_llm_runtime)
+            await asyncio.to_thread(offload_local_llm)
     ctx.analysis = source_context_to_analysis(ctx.source_context)
-
-    if ctx.has_subtitle and PipelineStep.TRANSCRIBE not in ctx.done:
-        from app.core.pipeline_steps.subtitles import validate_platform_subtitles
-
-        ctx.platform_subtitle = await validate_platform_subtitles(
-            ctx.task, ctx.task_dir, ctx.platform_subtitle, ctx.metadata,
-        )
-        ctx.has_subtitle = ctx.platform_subtitle is not None
-        ctx.source_flow = await _update_flow_from_metadata(
-            ctx.task, ctx.source_flow, ctx.metadata,
-            has_subtitle=ctx.has_subtitle, force_asr=ctx.force_asr,
-            current_step="transcribe",
-        )
 
     # ── Steps 2+3: SEPARATE + TRANSCRIBE — GPU-bound, serialised by semaphore ──
     gpu_sem = get_task_queue().gpu_semaphore
@@ -409,46 +421,7 @@ async def transcribe(ctx: PipelineContext) -> None:
                 await _update_step(ctx.task, PipelineStep.TRANSCRIBE)
                 if ctx.has_subtitle:
                     log_event(logger, logging.INFO, "asr.skipped", reason="platform_subtitle")
-                    pst_tracks = ctx.platform_subtitle.get("tracks") or []
-                    if not pst_tracks and ctx.platform_subtitle.get("subtitle_path"):
-                        pst_tracks = [
-                            {
-                                "path": ctx.platform_subtitle["subtitle_path"],
-                                "lang": ctx.platform_subtitle.get("subtitle_lang") or "unknown",
-                                "format": ctx.platform_subtitle.get("subtitle_format") or "srt",
-                                "type": "cc",
-                            }
-                        ]
-                    tracks_manifest = _save_all_tracks_as_transcripts(pst_tracks, ctx.task_dir)
-                    selected_track, detected_lang = await _select_polish_track(
-                        pst_tracks,
-                        detect_with_llm=not ctx.stop_after_transcribe,
-                    )
-                    ctx.metadata.extra["subtitle_tracks"] = tracks_manifest
-                    ctx.metadata.extra["selected_subtitle_lang"] = (
-                        selected_track.get("lang") or "unknown"
-                    )
-                    ctx.metadata.extra["detected_language"] = detected_lang
-                    ctx.metadata.extra["subtitle_engine"] = ctx.platform_subtitle.get(
-                        "subtitle_engine"
-                    )
-                    ctx.metadata.extra["subtitle_diagnostics"] = (
-                        ctx.platform_subtitle.get("diagnostics") or []
-                    )
-
-                    sub_result = await process_subtitles(
-                        subtitle_path=selected_track["path"],
-                        subtitle_format=selected_track.get("format") or "srt",
-                        metadata=ctx.metadata,
-                        source_context=ctx.source_context,
-                        polish=False,
-                    )
-                    ctx.transcript = " ".join(s["text"] for s in sub_result.get("segments", []))
-                    ctx.srt = sub_result.get("srt", "")
-                    ctx.polished = sub_result.get("polished_srt", "")
-                    ctx.polished_md = sub_result.get("polished_md", "")
-                    ctx.subtitle_source = "platform"
-                    ctx.recognition_segments = sub_result.get("segments", [])
+                    await load_platform_transcript(ctx)
                 else:
                     from app.services.analysis.source_context import (
                         merge_hotwords,
@@ -463,9 +436,11 @@ async def transcribe(ctx: PipelineContext) -> None:
                         ctx.task.options.get("hotwords"),
                         ctx.source_context,
                     )
+                    from app.core.model_router import LOCAL_ASR_PROVIDERS, resolve_asr_binding
+
                     asr_provider = ctx.task.options.get("asr_provider")
                     if ctx.task.options.get("api_flow", False) and not asr_provider:
-                        asr_provider = "siliconflow"
+                        asr_provider = resolve_asr_binding(ctx.rt, ctx.task.options).provider
                     asr_selection_reason = "task_option" if asr_provider else "settings"
                     if (
                         ctx.source_type == "url"
@@ -476,7 +451,7 @@ async def transcribe(ctx: PipelineContext) -> None:
                             (
                                 str(asr_provider),
                                 asr_selection_reason,
-                                str(asr_provider) == "siliconflow",
+                                str(asr_provider) not in LOCAL_ASR_PROVIDERS,
                             )
                             if asr_provider
                             else _select_asr_provider_for_fallback(ctx.task)
@@ -498,7 +473,7 @@ async def transcribe(ctx: PipelineContext) -> None:
                                 stage="asr",
                                 step_id="transcribe",
                                 level="info",
-                                message="已选择 API ASR fallback",
+                                message=f"将使用 {asr_provider} 语音识别接口",
                                 data={
                                     "provider": asr_provider,
                                     "reason": asr_selection_reason,

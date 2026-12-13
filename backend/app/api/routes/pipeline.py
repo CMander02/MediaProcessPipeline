@@ -27,6 +27,7 @@ from app.core.paths import get_workspace_paths
 from app.core.workspace_lifecycle import run_in_thread
 
 from app.core.settings import get_runtime_settings
+from app.core.source_resolver import AUDIO_EXTENSIONS, SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS
 from app.core.pipeline import pipeline_steps_schema
 from app.core.source_normalization import normalize_source_input
 from app.core.public_urls import (
@@ -72,10 +73,9 @@ class XiaohongshuLoginRequest(BaseModel):
     timeout_sec: int = 180
 
 
-_ALLOWED_MEDIA_EXTS = {
-    ".mp4", ".mkv", ".avi", ".webm", ".mov", ".flv", ".wmv",
-    ".mp3", ".wav", ".aac", ".flac", ".ogg", ".m4a", ".wma",
-}
+_ALLOWED_MEDIA_EXTS = VIDEO_EXTENSIONS | AUDIO_EXTENSIONS | SUBTITLE_EXTENSIONS
+_MAX_SUBTITLE_BYTES = 16 * 1024 * 1024
+_INVALID_SUBTITLE = "未找到有效字幕。请上传带时间码的 UTF-8 编码 SRT 或 VTT 文件。"
 
 _THUMBNAIL_MAX_BYTES = 12 * 1024 * 1024
 _RAW_IMAGE_FALLBACK_MAX_BYTES = 1024 * 1024
@@ -238,8 +238,8 @@ async def stage_file(file: UploadFile = File(...)):
 
     safe_name = _sanitize_upload_name(raw_name)
     title = Path(safe_name).stem
-    video_exts = {".mp4", ".mkv", ".avi", ".webm", ".mov", ".flv", ".wmv"}
-    media_type = "video" if ext in video_exts else "audio"
+    is_subtitle = ext in SUBTITLE_EXTENSIONS
+    media_type = "subtitle" if is_subtitle else "video" if ext in VIDEO_EXTENSIONS else "audio"
 
     from uuid import uuid4
     staging_id = uuid4().hex
@@ -247,15 +247,22 @@ async def stage_file(file: UploadFile = File(...)):
     staging_dir.mkdir(parents=True, exist_ok=True)
     dest_path = staging_dir / safe_name
 
-    max_size = 10 * 1024 * 1024 * 1024  # 10 GB
+    max_size = _MAX_SUBTITLE_BYTES if is_subtitle else 10 * 1024 * 1024 * 1024
     written = 0
     try:
         with open(dest_path, "wb") as f:
             while chunk := await file.read(8 * 1024 * 1024):
                 written += len(chunk)
                 if written > max_size:
+                    if is_subtitle:
+                        raise HTTPException(413, "字幕文件不能超过 16 MB")
                     raise HTTPException(413, "File too large (limit: 10 GB)")
                 f.write(chunk)
+        if is_subtitle:
+            from app.services.recognition.subtitle_validation import check_subtitle_file
+            check = await run_in_thread(check_subtitle_file, dest_path, ext[1:], None, standalone=True)
+            if not check["valid"]:
+                raise HTTPException(422, _INVALID_SUBTITLE)
     except Exception:
         shutil.rmtree(staging_dir, ignore_errors=True)
         raise
@@ -301,6 +308,8 @@ async def probe_url(url: str):
     await run_in_thread(_validate_url, url)
 
     def _probe(url: str) -> dict[str, Any]:
+        from app.services.ingestion.platform.source_urls import _is_youtube_url
+        from app.services.ingestion.subtitles import youtube_caption_choices
         from app.services.ingestion.ytdlp import get_ytdlp_service
         try:
             info = get_ytdlp_service().fetch_metadata(url)
@@ -315,6 +324,7 @@ async def probe_url(url: str):
                 # Languages with uploaded subtitles; auto captions are reported separately.
                 "subtitles": sorted((info.get("subtitles") or {}).keys()),
                 "auto_captions": bool(info.get("automatic_captions")),
+                "caption_choices": youtube_caption_choices(info) if _is_youtube_url(url) else [],
             }
         except Exception as e:
             logger.warning(f"Probe failed for {url}: {e}")
@@ -920,7 +930,9 @@ async def get_platform_configs():
                 "status": "active",
                 "auth_status": "configured" if (rt.youtube_cookies_file or rt.youtube_cookies_browser) else "not_configured",
                 "preferred_quality": youtube_cfg.get("preferred_quality", rt.youtube_preferred_quality),
-                "prefer_subtitle": youtube_cfg.get("prefer_subtitle", True),
+                "prefer_subtitle": youtube_cfg.get("prefer_subtitle", rt.prefer_platform_subtitles),
+                "subtitle_languages": youtube_cfg.get("subtitle_languages", rt.subtitle_languages),
+                "allow_translated_subtitles": youtube_cfg.get("allow_translated_subtitles", True),
             },
             {
                 "id": "xiaoyuzhou",
@@ -980,6 +992,17 @@ async def update_platform_config(platform_id: str, config: dict):
         stored = json.loads(rt.platform_configs or "{}")
     except Exception:
         stored = {}
+    if platform_id == "youtube":
+        for key in ("prefer_subtitle", "allow_translated_subtitles"):
+            if key in config and not isinstance(config[key], bool):
+                raise HTTPException(422, "字幕开关必须是布尔值")
+        if "subtitle_languages" in config:
+            languages = config["subtitle_languages"]
+            if not isinstance(languages, str) or len(languages) > 96 or not re.fullmatch(
+                r"[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]+)*(?:,\s*[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]+)*)*",
+                languages.strip(),
+            ):
+                raise HTTPException(422, "请输入语言代码，例如 zh,en")
     existing = stored.get(platform_id, {})
     stored[platform_id] = {**existing, **config}
 

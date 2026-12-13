@@ -202,6 +202,30 @@ def _clear_removed_paths(value, directory, removed, *, key=""):
     return value
 
 
+def archived_playback(directory: Path, metadata: dict) -> Path | None:
+    """Locate a local recording without following remote or external media references."""
+    manifest = _read(managed_child(directory / MANIFEST, directory))
+    assets = manifest.get("assets") or {}
+    references = [name for name, item in assets.items() if item.get("playback")]
+    if legacy := _legacy_playback(directory, metadata):
+        references.append(legacy)
+    references.extend(name for name, item in assets.items() if item.get("role") == "source")
+    for name in references:
+        try:
+            path = managed_child(directory / name, directory)
+        except (OSError, ValueError, RuntimeError):
+            continue
+        if path.suffix.lower() in MEDIA_SUFFIXES and path.is_file():
+            return path
+    # Very old archives may have only one unmarked recording.
+    recordings = [
+        path for path in directory.iterdir()
+        if path.suffix.lower() in MEDIA_SUFFIXES and path.is_file()
+        and path.name not in assets and not path.is_symlink()
+    ]
+    return managed_child(recordings[0], directory) if len(recordings) == 1 else None
+
+
 def _legacy_playback(directory, metadata):
     raw = metadata.get("file_path")
     if not isinstance(raw, str) or not raw:

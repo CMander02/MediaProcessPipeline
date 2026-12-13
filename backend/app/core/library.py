@@ -347,6 +347,11 @@ def assign_import(conn, key, folder_id=None, *, explicit=False, move_existing=Fa
     if conn.execute('SELECT 1 FROM library_deletions WHERE content_key=?', (key,)).fetchone():
         raise ValueError('content_deleting')
     previous = conn.execute('SELECT folder_id,origin FROM library_folder_members WHERE content_key=?', (key,)).fetchone()
+    # Leaving new items unfiled must not erase a previous classification or
+    # create a manual move-out event that could override another device.
+    if explicit and folder_id is None and not move_existing:
+        return {"folder_id": previous["folder_id"] if previous else None,
+                "folder_outcome": "unchanged" if previous else "unclassified"}
     if not explicit:
         targets = conn.execute(
             'SELECT DISTINCT f.id FROM library_folders f JOIN library_collection_members c '

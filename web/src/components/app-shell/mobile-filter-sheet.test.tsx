@@ -15,7 +15,7 @@ function library() {
     sources: ["bilibili" as const],
     duplicates: false,
     sort: "title_asc" as const,
-    setStatuses: vi.fn(),
+    search: "", setSearch: vi.fn(), setStatuses: vi.fn(),
     setMedia: vi.fn(),
     setSources: vi.fn(),
     setDuplicates: vi.fn(),

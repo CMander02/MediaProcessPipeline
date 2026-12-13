@@ -41,3 +41,10 @@ describe("mobile media overview", () => {
     expect(mocks.query).toHaveBeenLastCalledWith(expect.objectContaining({ folder_id: "course" }))
   })
 })
+
+it("offers a visible summary action from the mobile overview", () => {
+  const setRerunStage = vi.fn()
+  render(<MobileMediaOverview view={{ ...view, summary: "课堂笔记", canRerunTranscript: true, setRerunStage }} actions={null} />)
+  fireEvent.click(screen.getByRole("button", { name: "重写摘要" }))
+  expect(setRerunStage).toHaveBeenCalledWith("summary")
+})

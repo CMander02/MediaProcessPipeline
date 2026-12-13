@@ -542,6 +542,19 @@ describe("SettingsPanel", () => {
     expect(screen.getByRole("combobox", { name: "并行下载数" })).toHaveTextContent("2")
   })
 
+  it("saves the caption download policy and ASR override together", async () => {
+    render(<SettingsPanel />)
+    fireEvent.click(await screen.findByRole("button", { name: "处理流程" }))
+    const mode = await screen.findByRole("combobox", { name: "字幕来源" })
+    expect(mode).toHaveValue("auto")
+    fireEvent.change(mode, { target: { value: "text" } })
+    await waitFor(() => expect(mode).toHaveValue("text"))
+    expect(api.settings.patch).toHaveBeenCalledWith({ force_asr: false, subtitle_text_only: true })
+    fireEvent.change(mode, { target: { value: "asr" } })
+    await waitFor(() => expect(mode).toHaveValue("asr"))
+    expect(api.settings.patch).toHaveBeenCalledWith({ force_asr: true, subtitle_text_only: false })
+  })
+
   it("shows the pipeline in order with each step's model, and providers as list and detail", async () => {
     render(<SettingsPanel />)
 
@@ -559,7 +572,8 @@ describe("SettingsPanel", () => {
       "知识库索引",
     ])
     expect(screen.getByRole("heading", { name: "各步骤的模型" })).toBeInTheDocument()
-    expect(screen.getByText("字幕简单润色")).toBeInTheDocument()
+    expect(screen.getByRole("combobox", { name: "字幕润色" })).toBeInTheDocument()
+    expect(screen.queryByRole("combobox", { name: "字幕二次润色" })).not.toBeInTheDocument()
     expect(screen.getByText("ASR")).toBeInTheDocument()
     expect(screen.getAllByRole("combobox").length).toBeGreaterThanOrEqual(8)
     expect(screen.queryByText(/当前：/)).not.toBeInTheDocument()
@@ -600,7 +614,7 @@ describe("SettingsPanel", () => {
     const providerSearch = await screen.findByPlaceholderText("筛选服务商…")
     const providerList = providerSearch.closest("aside")
     expect(providerList).not.toBeNull()
-    expect(within(providerList as HTMLElement).getByRole("button", { name: /DeepSeek/ })).toBeInTheDocument()
+    expect(within(providerList as HTMLElement).getByRole("button", { name: /DeepSeek/ })).toHaveTextContent("未填密钥")
     const siliconFlowButton = within(providerList as HTMLElement).getByRole("button", { name: /SiliconFlow/ })
     expect(siliconFlowButton).toBeInTheDocument()
     const codexOAuthButton = within(providerList as HTMLElement).getByRole("button", { name: /Codex OAuth/ })
@@ -623,6 +637,10 @@ describe("SettingsPanel", () => {
     expect(screen.getByRole("heading", { name: "SiliconFlow" })).toBeInTheDocument()
     expect(screen.getByText("API 地址")).toBeInTheDocument()
     expect(screen.getByText("接口模式")).toBeInTheDocument()
+    expect(screen.getByLabelText("API 地址")).toHaveValue("https://api.siliconflow.cn/v1")
+    expect(screen.getByLabelText("API Key")).toHaveAttribute("type", "password")
+    expect(screen.queryByDisplayValue("chat_completions")).not.toBeInTheDocument()
+    expect(screen.getByRole("link", { name: "各步骤的模型" })).toHaveAttribute("href", "#/settings?group=pipeline&section=models")
     expect(screen.getByText("API Key")).toBeInTheDocument()
     expect(screen.getByDisplayValue("https://api.siliconflow.cn/v1")).toBeInTheDocument()
 
@@ -640,13 +658,13 @@ describe("SettingsPanel", () => {
     expect(within(modelList).getByRole("button", { name: "删除这个模型" })).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: /删除 Provider/ })).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole("button", { name: "获取模型" }))
+    fireEvent.click(screen.getByRole("button", { name: "浏览可用模型" }))
     await waitFor(() => expect(api.settings.fetchProviderModels).toHaveBeenCalledWith("siliconflow"))
     expect(await screen.findByText("远端模型目录")).toBeInTheDocument()
     expect(screen.getByText("允许使用")).toBeInTheDocument()
     expect(screen.getByText("加入配置")).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole("button", { name: "同步模型" }))
+    fireEvent.click(screen.getByRole("button", { name: "全部加入配置" }))
     await waitFor(() => expect(api.settings.syncProviderModels).toHaveBeenCalledTimes(1))
 
     fireEvent.click(screen.getByRole("button", { name: "添加模型" }))
@@ -658,7 +676,7 @@ describe("SettingsPanel", () => {
     expect(screen.getByText("OAuth 登录")).toBeInTheDocument()
     expect(screen.getByLabelText("CLI 路径")).toBeInTheDocument()
     expect(screen.getByLabelText("推理超时（秒）")).toHaveValue(600)
-    expect(screen.getByText(/复用本机 CLI 的 OAuth 登录与 Coding Plan 配额/)).toBeInTheDocument()
+    expect(screen.getByText(/先在执行任务的设备上用同一系统账号登录对应的 CLI/)).toBeInTheDocument()
     expect(screen.getByText(/Codex 调用使用临时会话/)).toBeInTheDocument()
     expect(screen.queryByText("API Key")).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: "检测 OAuth" }))

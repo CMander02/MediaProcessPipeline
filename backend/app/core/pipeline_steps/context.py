@@ -129,7 +129,8 @@ class PipelineContext:
         raw_path = self.task_dir / "transcript.srt"
         if polished_path.exists():
             self.polished = polished_path.read_text(encoding="utf-8")
-            self.subtitle_source = "asr"
+        if self.has_subtitle or self.source_type == "local_subtitle":
+            self.subtitle_source = "platform"
         if raw_path.exists():
             self.srt = raw_path.read_text(encoding="utf-8")
             self.transcript = _plain_text_from_srt(self.srt)
@@ -199,7 +200,9 @@ async def create_context(task, rt, download_worker_call=False, stop_after_transc
         get_task_store().save(ctx.task)
     ctx.platform_subtitle = None
     ctx.source_type = _detect_source_type(ctx.source)
-    ctx.force_asr = bool(ctx.task.options.get("force_asr", ctx.rt.force_asr))
+    ctx.force_asr = ctx.source_type != "local_subtitle" and bool(
+        ctx.task.options.get("force_asr", ctx.rt.force_asr)
+    )
     ctx.initial_flow = resolve_source_flow(
         ctx.source,
         prefer_platform_subtitles=True,

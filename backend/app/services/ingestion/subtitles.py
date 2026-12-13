@@ -1,8 +1,11 @@
 """Subtitles for media ingestion."""
 
+import json
 import logging
+import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 from app.core.logging_setup import log_event
 from app.core.settings import get_runtime_settings
@@ -12,6 +15,7 @@ from app.services.ingestion.platform.source_urls import (
     _is_generic_webpage_url,
     _is_xiaohongshu_url,
     _is_xiaoyuzhou_url,
+    _is_youtube_url,
     _is_zhihu_url,
     normalize_bilibili_source_url,
 )
@@ -76,6 +80,62 @@ def _lang_rank(lang: str, preferred: list[str]) -> int:
     return 999
 
 
+def youtube_caption_choices(info: dict, langs: list[str] | None = None) -> list[dict]:
+    """Rank yt-dlp tracks by target language, then manual, original ASR, translation.
+
+    YouTube also returns keys such as zh-Hans-en and en-zh-Hans. A suffix
+    describes the *source*, so substring matching selects the wrong language.
+    Keep one automatic fallback per requested language, not every translation.
+    """
+    rt = get_runtime_settings()
+    try:
+        config = json.loads(rt.platform_configs or "{}").get("youtube") or {}
+    except (ValueError, TypeError, AttributeError):
+        config = {}
+    if not isinstance(config, dict):
+        config = {}
+    preferred = _parse_lang_priority(
+        langs if langs is not None else config.get("subtitle_languages") or rt.subtitle_languages
+    )
+    choices = []
+    for kind, key in (("cc", "subtitles"), ("ai", "automatic_captions")):
+        for code, formats in (info.get(key) or {}).items():
+            if not re.fullmatch(r"[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]+)*", code):
+                continue
+            url = next((row["url"] for row in formats if row.get("url")), "")
+            query = parse_qs(urlsplit(url).query)
+            translated = bool(query.get("tlang"))
+            if translated and not config.get("allow_translated_subtitles", True):
+                continue
+            normalized = code.lower()
+            rank = next((i for i, lang in enumerate(preferred)
+                         if normalized == lang or normalized.startswith(lang + "-")), None)
+            if preferred and rank is None:
+                continue
+            # With no filter, avoid hundreds of machine translations.
+            if not preferred and translated:
+                continue
+            choices.append({
+                "lang": code, "type": kind, "translated": translated,
+                "source_language": (query.get("lang") or [None])[0],
+                "rank": rank or 0,
+            })
+    choices.sort(key=lambda item: (
+        item["rank"], item["translated"], item["type"] != "cc",
+        not item["lang"].lower().startswith(("zh-hans", "zh-cn")),
+        not item["lang"].endswith("-orig"),
+    ))
+    selected = []
+    seen = set()
+    for item in choices:
+        rank = item.pop("rank")
+        key = (rank if preferred else item["lang"], item["type"])
+        if key not in seen:
+            seen.add(key)
+            selected.append(item)
+    return selected
+
+
 def _subtitle_track_type(track: dict[str, Any]) -> int:
     """Return Bilibili subtitle type, preserving 0 as manual CC."""
     raw = track.get("type")
@@ -127,7 +187,7 @@ def download_subtitles(
     output_dir: Path,
     langs: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Download ALL available platform subtitle tracks without downloading video.
+    """Download preferred platform subtitles without downloading video.
 
     Returns:
         {
@@ -213,6 +273,11 @@ def download_subtitles(
 
     output_dir.mkdir(parents=True, exist_ok=True)
 
+    if _is_youtube_url(url):
+        from app.services.ingestion.youtube_captions import youtube_subtitles
+
+        return youtube_subtitles(url, output_dir, langs)
+
     # Probe all available subtitle languages via yt-dlp metadata
     metadata_logger = _YtdlpLogger()
     subtitle_network_error: YoutubeNetworkError | None = None
@@ -220,7 +285,7 @@ def download_subtitles(
         "quiet": True,
         "skip_download": True,
         **ytdlp_base_opts(metadata_logger),
-        **ytdlp_auth_opts(),
+        **ytdlp_auth_opts(url),
     }
     try:
         with public_youtube_dl(metadata_opts) as ydl:
@@ -239,7 +304,7 @@ def download_subtitles(
     if not manual_subs and not auto_subs and metadata_logger.has_youtube_network_error(url):
         raise _youtube_network_error(url, RuntimeError(metadata_logger.network_error_summary()))
 
-    # If user provided langs, filter; otherwise take ALL available
+    # Other extractors use their own language keys.
     def _filter(avail: dict, want: list[str] | None) -> list[str]:
         if not want:
             return list(avail.keys())
@@ -273,7 +338,7 @@ def download_subtitles(
             "outtmpl": str(output_dir / "%(id)s"),
             "quiet": True,
             **ytdlp_base_opts(subtitle_logger),
-            **ytdlp_auth_opts(),
+            **ytdlp_auth_opts(url),
         }
         try:
             with public_youtube_dl(ydl_opts) as ydl:

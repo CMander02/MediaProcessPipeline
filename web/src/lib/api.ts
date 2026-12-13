@@ -28,6 +28,34 @@ export interface ExecutionNodesResponse {
   nodes: ExecutionNode[]
 }
 
+export type RerunStage = "summary" | "analyze" | "polish" | "speaker_review"
+export interface CheckpointOptions {
+  from_step: RerunStage
+  summary_focus?: string
+  workflow?: Partial<Record<"summary" | "mindmap" | "polish" | "speaker_review" | "analyze", boolean>>
+}
+
+export interface SpeakerReviewPreview {
+  run_id?: string
+  mode?: string
+  index_scope: string
+  report?: { speaker_count?: number; unassigned?: number }
+  candidates: Array<{
+    index: number
+    timestamp: string
+    old_speaker: string | null
+    proposed_speaker: string | null
+    text: string
+  }>
+}
+
+export interface SpeakerReviewSelection {
+  apply_preview: true
+  preview_indices: number[]
+  expected_run_id?: string
+  assignments: { index: number; speaker: string }[]
+}
+
 export interface Task {
   id: string
   task_type: string
@@ -233,6 +261,7 @@ export interface ProbeResult {
   /** Languages with uploaded platform subtitles */
   subtitles?: string[]
   auto_captions?: boolean
+  caption_choices?: { lang: string; type: "cc" | "ai"; translated: boolean; source_language?: string | null }[]
 }
 
 export interface BilibiliCollectionItem {
@@ -332,6 +361,9 @@ export interface ProviderModelListItem {
 }
 
 export interface ProviderModelSyncResult {
+  catalog_source?: "codex_cli" | "codex_cache" | null
+  added?: number
+  retained?: string[]
   provider: ProviderConfig
   models: ProviderModelRecord[]
 }
@@ -397,6 +429,16 @@ export interface TwitterAuthStatus {
   error?: string
 }
 
+export interface YoutubeAccessCheck {
+  version: string
+  login: "anonymous" | "recognized" | "missing" | "unreadable" | "file_missing"
+  video: "ok" | "not_checked" | "rate_limited" | "unreachable" | "verification" | "forbidden" | "failed"
+  captions: YoutubeAccessCheck["video"] | "empty"
+  remote: boolean
+  language?: string
+  translated?: boolean
+}
+
 export interface YtdlpStatus {
   installed: string | null
   latest: string | null
@@ -436,6 +478,7 @@ export interface Capabilities {
   mode: "local" | "remote"
   authenticated: boolean
   url_submission: boolean
+  workflow_version?: number
   browser_file_upload: boolean
   browser_folder_upload: boolean
   task_control: boolean
@@ -658,7 +701,10 @@ export const api = {
     logout: () => post<AuthStatus>("/api/auth/logout"),
   },
 
-  capabilities: () => get<Capabilities>("/api/capabilities"),
+  capabilities: async () => {
+    const remote = await get<Capabilities>("/api/capabilities")
+    return { workflow_version: 1, ...remote }
+  },
 
   execution: {
     nodes: () => get<ExecutionNodesResponse>("/api/execution/nodes"),
@@ -683,7 +729,7 @@ export const api = {
     pause: (id: string) => post<{ message: string }>(`/api/tasks/${id}/pause`),
     resume: (id: string) => post<{ message: string }>(`/api/tasks/${id}/resume`),
     fullRerun: (id: string) => post<{ message: string }>(`/api/tasks/${id}/full-rerun`),
-    checkpointRerun: (id: string) => post<{ message: string }>(`/api/tasks/${id}/checkpoint-rerun`),
+    checkpointRerun: (id: string, options?: CheckpointOptions) => post<{ message: string }>(`/api/tasks/${id}/checkpoint-rerun`, options),
     delete: (id: string) => httpDelete<{ message: string; deleted_paths?: string[]; errors?: Array<Record<string, string>> }>(`/api/tasks/${id}`),
     stats: () => get<TaskStats>("/api/tasks/stats"),
   },
@@ -703,7 +749,7 @@ export const api = {
       if (typeof preparedUpdates.data_root === "string") {
         dispatchApiEvent("mpp:workspace-change", { workspace_id: updated.data_root })
       }
-      if ("pipeline_workflow" in preparedUpdates || "generate_video_detail" in preparedUpdates) {
+      if ("pipeline_workflow" in preparedUpdates || "generate_video_detail" in preparedUpdates || "force_asr" in preparedUpdates) {
         dispatchApiEvent("mpp:settings-change", {})
       }
       return updated
@@ -726,6 +772,7 @@ export const api = {
       post<{ provider_id: string; balance: unknown }>(`/api/settings/providers/${providerId}/balance`),
     providerOAuthStatus: (providerId: string) =>
       get<ProviderOAuthStatus>(`/api/settings/providers/${providerId}/oauth/status`),
+    checkYoutube: () => post<YoutubeAccessCheck>("/api/settings/youtube/check"),
     ytdlpStatus: () => get<YtdlpStatus>("/api/settings/ytdlp"),
     upgradeYtdlp: () => post<YtdlpUpgradeResult>("/api/settings/ytdlp/upgrade"),
   },
@@ -782,7 +829,7 @@ export const api = {
 
   sync: {
     pull: () => post<
-      | { enabled: true; upserted: number; deleted: number; skipped: number }
+      | { enabled: true; upserted: number; deleted: number; skipped: number; library_changed?: boolean }
       | { enabled: false; reason?: "self_workspace"; upserted: 0; deleted: 0; skipped: 0 }
     >("/api/sync/pull"),
     push: () => post<{
@@ -862,12 +909,14 @@ export const api = {
   },
 
   voiceprints: {
-    repairTaskSpeakers: (taskId: string, mode: "failed" | "all" | "auto") =>
-      post<{ status: string; message: string }>(`/api/tasks/${taskId}/speakers/repair`, { mode }),
+    repairTaskSpeakers: (taskId: string, mode: "failed" | "all" | "auto" | "audio", numSpeakers?: number) =>
+      post<{ status: string; message: string }>(`/api/tasks/${taskId}/speakers/repair`, { mode, num_speakers: numSpeakers }),
     reconcileTaskSpeakers: (taskId: string, expectedSrt: string) =>
       post<{ status: string; speakers: string[]; revision: number }>(`/api/tasks/${taskId}/speakers/reconcile`, { expected_srt: expectedSrt }),
     speakerRepairPreview: (taskId: string) =>
-      get<{ index_scope: string; message: string; candidates: Array<{ index: number; timestamp: string; old_speaker: string | null; proposed_speaker: string | null; text: string }> }>(`/api/tasks/${taskId}/speakers/repair-preview`),
+      get<SpeakerReviewPreview>(`/api/tasks/${taskId}/speakers/repair-preview`),
+    applySpeakerPreview: (taskId: string, selection: SpeakerReviewSelection) =>
+      post<{ updated_cues: number; derived_content_stale: boolean }>(`/api/tasks/${taskId}/speakers/assign`, selection),
     listPersons: () =>
       get<Array<{ id: string; name: string; notes: string; created_at: string; sample_count: number }>>(
         "/api/voiceprints/persons",
@@ -938,6 +987,7 @@ export const api = {
           prefer_subtitle: boolean
           subtitle_engine?: string
           subtitle_languages?: string
+          allow_translated_subtitles?: boolean
           subtitle_strict_validation?: boolean
           subtitle_min_coverage?: number
           subtitle_allow_legacy_fallback?: boolean
@@ -953,6 +1003,7 @@ export const api = {
       prefer_subtitle?: boolean
       subtitle_engine?: string
       subtitle_languages?: string
+      allow_translated_subtitles?: boolean
       subtitle_strict_validation?: boolean
       subtitle_min_coverage?: number
       subtitle_allow_legacy_fallback?: boolean

@@ -19,6 +19,15 @@ def test_workflow_snapshot_merges_partial_override_and_survives_settings_change(
     assert snapshot_workflow(options, settings) == options
 
 
+@pytest.mark.parametrize("override,expected", [({}, True), ({"subtitle_text_only": False}, False)])
+def test_subtitle_only_preference_is_frozen_even_without_a_global_workflow(override, expected):
+    settings = RuntimeSettings(subtitle_text_only=True)
+    options = snapshot_workflow(override, settings)
+    assert options["subtitle_text_only"] is expected
+    settings.subtitle_text_only = not expected
+    assert snapshot_workflow(options, settings) == options
+
+
 def test_unconfigured_legacy_options_retain_subtitle_strategy():
     options = {"force_asr": False, "skip_separation": True}
     assert snapshot_workflow(options, RuntimeSettings()) == options
@@ -63,6 +72,26 @@ def test_task_entry_point_freezes_global_workflow(tmp_path, monkeypatch):
     )
     assert task.options["workflow"]["separate"] is False
     assert task.options["force_asr"] is False
+
+
+@pytest.mark.parametrize("count", [0, 33, 2.5, True, "2.5"])
+def test_invalid_speaker_limit_is_rejected_before_queueing(count, tmp_path, monkeypatch):
+    from fastapi import HTTPException
+    from starlette.requests import Request
+
+    from app.api.routes import tasks
+    from app.models import TaskCreate, TaskType
+
+    rt = RuntimeSettings(data_root=str(tmp_path / "library"))
+    monkeypatch.setattr(tasks, "get_runtime_settings", lambda: rt)
+    request = Request({"type": "http", "client": ("localhost", 1), "headers": []})
+    submission = TaskCreate(
+        task_type=TaskType.PIPELINE, source="https://example.com/video", options={"num_speakers": count},
+    )
+    with pytest.raises(HTTPException) as caught:
+        tasks._prepare_task(submission, request, submission.source)
+    assert caught.value.status_code == 422
+    assert "说话人数" in caught.value.detail
 
 
 def test_checkpoint_restores_the_actual_vocals_file(tmp_path):

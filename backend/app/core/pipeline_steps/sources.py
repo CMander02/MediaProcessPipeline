@@ -12,6 +12,7 @@ from typing import Any
 
 from app.core.settings import get_runtime_settings
 from app.core.source_normalization import normalize_source_input
+from app.core.source_resolver import local_source_type
 from app.models import MediaMetadata
 
 logger = logging.getLogger(__name__)
@@ -93,11 +94,7 @@ def _detect_source_type(source: str) -> str:
     source_lower = source.lower()
     if source_lower.startswith(("http://", "https://")):
         return "url"
-    if any(source_lower.endswith(ext) for ext in [".mp4", ".mkv", ".avi", ".webm", ".mov"]):
-        return "local_video"
-    if any(source_lower.endswith(ext) for ext in [".mp3", ".wav", ".flac", ".m4a", ".ogg"]):
-        return "local_audio"
-    return "unknown"
+    return local_source_type(source)
 
 
 def _platform_prefer_subtitles(source_type: str) -> bool:
@@ -138,6 +135,8 @@ def _subtitle_unavailable_message(metadata: MediaMetadata | None) -> str:
         value = metadata.extra.get("subtitle_diagnostics")
         if isinstance(value, list):
             diagnostics = value
+    if any(isinstance(d, dict) and d.get("reason") == "rate_limited" for d in diagnostics):
+        return "YouTube 字幕请求被限流（HTTP 429），已停止重试。将使用音频转写，也可稍后上传 SRT 或 VTT 字幕。"
     if any(
         isinstance(item, dict) and item.get("reason") == "rate_limited_or_unreachable"
         for item in diagnostics
@@ -169,12 +168,7 @@ def _looks_like_local_path(source: str) -> bool:
         return True
     if source.startswith("/"):
         return True
-    if "." in source and "://" not in source:
-        ext = source.rsplit(".", 1)[-1].lower()
-        media_exts = {"mp4", "mkv", "avi", "webm", "mov", "mp3", "wav", "flac", "m4a", "ogg"}
-        if ext in media_exts:
-            return True
-    return False
+    return "://" not in source and local_source_type(source) != "unknown"
 
 
 def _extract_audio_from_video(video_path: Path, output_path: Path) -> Path:

@@ -244,7 +244,7 @@ class YtdlpService:
             "writeinfojson": False,
             "quiet": not self._settings.debug,
             **ytdlp_base_opts(),
-            **ytdlp_auth_opts(),
+            **ytdlp_auth_opts(url),
         }
 
         # Try video+audio download; on failure fall back to audio-only
@@ -275,7 +275,7 @@ class YtdlpService:
                 "skip_download": True,
                 "quiet": True,
                 **ytdlp_base_opts(),
-                **ytdlp_auth_opts(),
+                **ytdlp_auth_opts(url),
             }
             try:
                 with public_youtube_dl(meta_opts) as ydl:
@@ -994,8 +994,9 @@ class YtdlpService:
         ydl_opts = {
             "quiet": True,
             "skip_download": True,
+            "writeautomaticsub": _is_youtube_url(url),
             **ytdlp_base_opts(),
-            **ytdlp_auth_opts(),
+            **ytdlp_auth_opts(url),
         }
         try:
             with public_youtube_dl(ydl_opts) as ydl:
@@ -1028,7 +1029,7 @@ class YtdlpService:
                 }
             ],
             **ytdlp_base_opts(),
-            **ytdlp_auth_opts(),
+            **ytdlp_auth_opts(url),
         }
 
         log_event(logger, logging.INFO, "download.audio_only.started", url=url)

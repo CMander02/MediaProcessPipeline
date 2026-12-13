@@ -109,3 +109,25 @@ async def test_audio_only_podcast_collects_text_participant_evidence_without_vlm
     assert pe["count_estimate"] == 2
     assert pe["roster_complete"] is True
     assert [p["name"] for p in pe["participants"]] == ["曲凯", "孟繁青"]
+
+
+@pytest.mark.parametrize("counts,wide,offscreen,confidence,expected", [
+    ([2, 1, 2], [True, False, True], False, .94, 2),
+    ([2, 2, 2], [True, True, True], True, .94, None),
+    ([3, 2, 2], [False, True, True], False, .94, None),
+    ([2, 2, 2], [True, False, False], False, .99, None),
+    ([1, 1, 1], [True, True, True], False, .99, None),
+    ([2, 2, 2], [True, True, True], False, .7, None),
+    ([2, 3, 2], [True, True, True], False, .99, None),
+])
+def test_speaker_limit_requires_consistent_wide_shots(counts, wide, offscreen, confidence, expected):
+    from app.services.analysis.participant_evidence import validate_speaker_count
+    frames = [{"id": str(i), "time": i} for i in range(3)]
+    report = {
+        "frames": [{"id": str(i), "speakers": counts[i], "wide": wide[i]} for i in range(3)],
+        "stable_group": True, "offscreen_possible": offscreen, "confidence": confidence,
+    }
+    assert validate_speaker_count(json.dumps(report), frames)["max_speakers"] == expected
+    report["frames"][2]["id"] = "0"
+    with pytest.raises(ValueError):
+        validate_speaker_count(json.dumps(report), frames)

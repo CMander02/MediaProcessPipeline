@@ -100,6 +100,7 @@ _PROVIDER_FLAT_KEYS: dict[str, dict[str, str]] = {
         "api_base": "deepseek_api_base",
         "api_key": "deepseek_api_key",
     },
+    "groq": {"api_base": "groq_api_base", "api_key": "groq_api_key"},
     "siliconflow": {
         "api_base": "siliconflow_api_base",
         "api_key": "siliconflow_api_key",

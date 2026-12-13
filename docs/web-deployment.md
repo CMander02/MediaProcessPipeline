@@ -54,7 +54,7 @@ cd ..
 ./scripts/start-web.sh --server --no-browser
 ```
 
-`--server` 监听 `0.0.0.0:18000`。服务器模式会检查 API Token；Token 为空时直接退出。可以先通过本机网页的“设置 → 访问控制”配置，也可以在服务器上运行：
+`--server` 监听 `0.0.0.0:18000`。服务器模式会检查 API Token；Token 为空时直接退出。可以先通过本机网页的「设置 → 高级 → 访问控制」配置，也可以在服务器上运行：
 
 ```bash
 cd backend
@@ -91,6 +91,37 @@ cd web && npm ci && npm run build && cd ..
 sudo systemctl restart mpp-web
 ```
 
+## 轻量服务器使用云端识别
+
+保持后端端口为 18000。先安装项目依赖、FFmpeg 和 FFprobe，再从项目根目录进入 `backend`。在目标服务器上预览其中一个预设。去掉 `--dry-run` 后应用。
+
+```bash
+cd backend
+uv run python -m app.cli config preset groq-api --dry-run
+uv run python -m app.cli config preset siliconflow-api --dry-run
+```
+
+**远程服务器处理 YouTube**。打开「设置 → 来源与账号 → YouTube」，点击「检测 YouTube 访问」。远程检测需要已配置服务器访问令牌。检测只读取服务器端配置的登录来源。浏览器在另一台电脑上时，可以在那台电脑运行 MPP 并同步文字归档，或直接把已有的 SRT、VTT 字幕拖进服务器的「新建处理」。这样无需复制登录信息或上传原视频。多设备执行时，请在实际执行下载的机器上检查登录状态。详见[字幕和模型设置](workflow-configuration.md)。
+
+两个预设都启用标准语音识别。如仅在网页里切换服务商，先确认「音频流程」未选择 MOSS。优先复用可用的平台字幕，命中时仅保存文字。需要识别时按段上传音频。默认只生成字幕和摘要，关闭 UVR、说话人分离、声纹、人物修正、润色、图片分析、导图和详情。预设保留已有的摘要模型选择，需单独确认该模型可用。
+
+1. 在「设置 → 处理流程 → 语音识别」选择服务和模型，填写服务商 API Key。这里的密钥和 MPP 服务器的访问 Token 用途不同。配置云端语音识别前，请确认音频可以送到对应服务商。
+2. 在「模型服务商」配置文本模型。对于兼容 OpenAI 的 API，填服务商提供的基础地址和密钥，再获取或手动添加模型。若已使用支持的 OAuth CLI，在执行任务的设备上以运行 daemon 的同一系统账号登录，再点「检测 OAuth」。登录凭据由 CLI 管理。
+3. 在「处理流程 → 各步骤的模型」给「全文总结」选择文本模型。如果服务器只做转写，在「默认流程」选择「仅字幕」。使用云端摘要时，字幕和相关文本上下文也会传给选定的文本服务商。停用或删除服务商前，请给使用它的步骤选择其他模型。
+4. 从项目根目录执行 `./scripts/start-web.sh --server --no-browser`。按上文配置服务器访问 Token。更新代码后，重启服务并刷新页面。旧版客户端和服务器应一起更新。
+
+| 服务 | 模型和默认分段 | 如何得到时间码 |
+| --- | --- | --- |
+| Groq | `whisper-large-v3-turbo` 或 `whisper-large-v3`，默认 300 秒 | 使用接口返回的段落时间，加上每段的起点 |
+| 硅基流动 | `FunAudioLLM/SenseVoiceSmall` 或 `TeleAI/TeleSpeechASR`，默认 30 秒 | 有时间码时使用接口时间。只返回文字时采用上传片段的起止时间 |
+| 自定义 | 在「模型服务商」中添加 ASR 模型，在「各步骤的模型」中绑定它 | 支持兼容 OpenAI 的 multipart 转写接口。默认读 JSON 的 `text`，也可读 `segments` |
+
+Groq 免费层的公开额度为每小时 7,200 秒音频、每天 28,800 秒音频。免费层单次文件上限为 25 MB。账户限额和可用模型以 [Groq 限额页](https://console.groq.com/docs/rate-limits) 和 [语音转写文档](https://console.groq.com/docs/speech-to-text) 为准。
+
+硅基流动的 30 秒是本项目默认分段长度。接口公开的文件限制为 1 小时、50 MB。可用模型和计费请核对 [硅基流动语音转写文档](https://docs.siliconflow.cn/docs/api/audio-transcriptions-post) 和账户控制台。
+
+服务端逐段生成单声道 16 kHz WAV。遇到限流、部分服务端错误或连接失败，最多重试两次。等待时间过长或重试失败时，任务会显示失败段号。恢复同一任务时，如果输入文件、模型、语言、接口和分段没有变化，已完成的片段可以复用。不要选「全部重新处理」，它会从头开始。
+
 ## Linux 2c4g 受限预算服务器作为算力节点
 
 2 核 4 GB 级别或与其他服务共享宿主机的 Linux 服务器（例如 `CPUQuota=200%`、`MemoryMax=3G`、`TasksMax=256`、无 Swap），除了承担多端协调与文本归档中心，也可以直接运行受限内存的本地 CPU 推理与云端 LLM 后处理。
@@ -112,7 +143,7 @@ uv run python -m app.cli config set local_llm_device cpu
 在 2 至 3 GiB 可用内存且无 Swap 的环境中运行时的资源控制要点：
 
 - 优先开启平台字幕快路径，命中合规字幕时无需启动 UVR 和 ASR。
-- 关闭任务重叠（`allow_pipeline_overlap=false`），单下载 Worker 加单处理 Worker 串行执行。
+- 关闭任务重叠（`pipeline_overlap=false`），单下载 Worker 加单处理 Worker 串行执行。
 - 本地 ASR 使用单并发 `llama_cpp` Qwen3-ASR 0.6B Q8（推理线程设为 2，转写结束后立即释放进程）或 `sherpa_onnx` INT8（`sherpa_num_threads=2`）。
 - 日常默认关闭 `separate` 与 `diarize`；确需在服务器上运行 CPU UVR 时必须将 `uvr_mdx_segment_size` 设为 `64`（默认窗口 `256` 峰值接近 3 GiB 会触发 OOM）。
 - 使用 OAuth CLI（如 Codex CLI）执行后处理时须限制单进程并发，避免子进程线程数触及 systemd `TasksMax` 上限。

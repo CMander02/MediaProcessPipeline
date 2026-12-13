@@ -3,6 +3,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Button } from "@/components/ui/button"
 import { HugeiconsIcon } from "@hugeicons/react"
 import {
+  AiMagicIcon,
   Tick02Icon,
   Copy01Icon,
   Download01Icon,
@@ -61,7 +62,21 @@ function ContentActions({ view }: { view: ReturnType<typeof useResultViewer> }) 
   const tabContent = getTabContent()
   return (
     <>
-    {tabContent?.content && (
+    {!mobileMedia && view.activeTab === "summary" && view.canRerunTranscript && (
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        disabled={view.rerunBlocked}
+        onClick={() => view.setRerunStage("summary")}
+        className="h-7 shrink-0 gap-1 px-2 text-xs text-primary"
+        title={view.rerunBlocked ? "请先保存或取消编辑" : "只更新摘要，保留现有字幕和导图"}
+      >
+        <HugeiconsIcon icon={AiMagicIcon} className="size-3.5" />
+        <span>{view.summary ? "重写摘要" : "生成摘要"}</span>
+      </Button>
+    )}
+    {tabContent?.content && (!mobileMedia || !hasExportableContent) && (
       <Button
         type="button"
         variant="ghost"
@@ -84,11 +99,20 @@ function ContentActions({ view }: { view: ReturnType<typeof useResultViewer> }) 
             className={cn("shrink-0 gap-1 text-xs text-muted-foreground hover:text-foreground", mobileMedia ? "size-11 p-0" : "h-7 px-2")}
           >
             <HugeiconsIcon icon={Download01Icon} className="size-3.5" />
-            <span className={mobileMedia ? "sr-only" : undefined}>导出</span>
+            <span className={mobileMedia ? "sr-only" : undefined}>{mobileMedia && tabContent?.content ? "复制或导出" : "导出"}</span>
             {!mobileMedia && <HugeiconsIcon icon={ArrowDown01Icon} className="size-3" />}
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-52">
+          {mobileMedia && tabContent?.content && (
+            <>
+              <DropdownMenuItem onClick={handleCopy}>
+                <HugeiconsIcon icon={copied ? Tick02Icon : Copy01Icon} className="size-4" />
+                {copied ? "已复制" : "复制"}{tabContent.suffix}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+            </>
+          )}
           <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">保存为文件</DropdownMenuLabel>
           <DropdownMenuItem disabled={!tabContent?.content} onClick={() => void handleExport("markdown")}>
             <span className="flex-1">{tabContent?.suffix ?? "当前标签"}</span>
@@ -121,15 +145,15 @@ function ContentActions({ view }: { view: ReturnType<typeof useResultViewer> }) 
 /** Summary and mind map written before the latest name changes, with the way to rewrite them. */
 function StaleNotice({ view, what, floating = false }: { view: ReturnType<typeof useResultViewer>; what: string; floating?: boolean }) {
   const { derivedContentStale, isProcessing, online, resolvedTaskId, regenerating, handleRegenerateDerived } = view
-  if (!derivedContentStale || isProcessing || !online || !resolvedTaskId) return null
+  if (!derivedContentStale || isProcessing || !online || !resolvedTaskId || !view.canRerunTranscript) return null
   return (
     <div className={cn(
       "flex items-center gap-2 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-900 dark:text-amber-200",
       floating ? "absolute left-2 top-2 z-10 max-w-[calc(100%-1rem)] rounded-md border border-amber-500/20 bg-background/95 shadow-sm backdrop-blur" : "shrink-0 rounded-t-md border-b",
     )} role="status">
-      <span className="min-w-0 flex-1">人物改过了，这份{what}还是按原来的名字写的。</span>
+      <span className="min-w-0 flex-1">人物已修改，请核对{what}中的姓名。</span>
       <Button type="button" size="sm" variant="outline" className="h-6 shrink-0 gap-1 bg-background px-2 text-xs"
-        disabled={regenerating} onClick={() => void handleRegenerateDerived()}>
+        disabled={view.rerunBlocked} onClick={handleRegenerateDerived}>
         {regenerating && <HugeiconsIcon icon={Loading03Icon} className="size-3.5 animate-spin" />}
         更新摘要和导图
       </Button>
@@ -201,11 +225,11 @@ export function ResultContentPane({ view, mobileOverview, mobileSpeakers }: { vi
       isPortraitLayout || isMobileLayout ? "p-0" : "p-4",
     )}>
       <Tabs value={activeTab} onValueChange={(value) => { setActiveTab(value); updateActiveTab(value) }} className="flex flex-col flex-1 min-h-0">
-        <div className={cn("shrink-0 flex min-w-0 items-center gap-1.5", mobileMedia && "border-b px-3")}>
+        <div className={cn("shrink-0 flex min-w-0 items-center gap-1.5", mobileMedia && "gap-0 border-b px-2")}>
           <div className={cn("min-w-0 flex-1 overflow-x-auto", mobileMedia ? "py-1" : "pb-1")}>
-          <TabsList variant={mobileMedia ? "line" : "default"} className={cn("w-max", mobileMedia && "h-11! gap-5 [&>button]:min-w-10 [&>button]:px-0")}>
-            <TabsTrigger value="summary">{mobileMedia ? "简介" : "摘要"}</TabsTrigger>
-            {showSourceTab && <TabsTrigger value="source">{mobileMedia && sourceTabLabel === "简介" ? "原始简介" : sourceTabLabel}</TabsTrigger>}
+          <TabsList variant={mobileMedia ? "line" : "default"} className={cn("w-max", mobileMedia && "h-11! w-full gap-1 [&>button]:min-w-10 [&>button]:px-0")}>
+            <TabsTrigger value="summary">摘要</TabsTrigger>
+            {showSourceTab && <TabsTrigger value="source">{sourceTabLabel}</TabsTrigger>}
             {showTranscript && (
               <TabsTrigger value="transcript">
                 {isImageNote ? "图片" : "字幕"}
@@ -233,7 +257,7 @@ export function ResultContentPane({ view, mobileOverview, mobileSpeakers }: { vi
         <TabsContent value="summary" className={cn("relative flex-1", mobileMedia ? "mt-0" : "mt-3")}>
           {mobileOverview ? <div className="absolute inset-0"><ScrollArea className="h-full overscroll-contain">{mobileOverview}</ScrollArea></div> : (
           <div className={cn(panelPosition, "flex flex-col rounded-md border")}>
-            <StaleNotice view={view} what="摘要" />
+            {summary && !view.summaryRefreshed && <StaleNotice view={view} what="摘要" />}
             <div className="relative min-h-0 flex-1">
             {summary ? (
               <SummaryTab content={summary} scrollable={!flows} />
@@ -313,7 +337,7 @@ export function ResultContentPane({ view, mobileOverview, mobileSpeakers }: { vi
                       secondaryTrackLang={secondaryTrackLang}
                       onSelectSecondary={(lang) => void selectSecondaryTrack(lang)}
                       secondaryTexts={secondaryTexts}
-                      readOnly={!isPrimaryTrack}
+                      readOnly={!isPrimaryTrack || !view.canEditArchive}
                       onTocSeek={handleTimestampClick}
                       onManualScroll={onManualScroll}
                       srtPath={archivePath + sep + (

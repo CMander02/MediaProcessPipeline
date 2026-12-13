@@ -362,12 +362,15 @@ class MppClient:
         *,
         from_step: str | None = None,
         workflow: dict[str, bool] | None = None,
+        summary_focus: str | None = None,
     ) -> dict[str, Any]:
-        if from_step is None and workflow is None:
+        if from_step is None and workflow is None and summary_focus is None:
             return self.task_action(task_id, "checkpoint-rerun")
         body: dict[str, Any] = {}
         if from_step is not None:
             body["from_step"] = from_step
+        if summary_focus is not None:
+            body["summary_focus"] = summary_focus
         if workflow is not None:
             body["workflow"] = workflow
         return self.request("POST", f"/api/tasks/{task_id}/checkpoint-rerun", json_body=body)
@@ -739,9 +742,14 @@ class MppClient:
     def get_task_speakers(self, task_id: str) -> dict[str, Any]:
         return self.request("GET", f"/api/tasks/{task_id}/speakers")
 
-    def repair_task_speakers(self, task_id: str, mode: str) -> dict[str, Any]:
+    def repair_task_speakers(
+        self, task_id: str, mode: str, num_speakers: int | None = None,
+    ) -> dict[str, Any]:
+        payload = {"mode": mode}
+        if num_speakers is not None:
+            payload["num_speakers"] = num_speakers
         return self.request(
-            "POST", f"/api/tasks/{task_id}/speakers/repair", json_body={"mode": mode},
+            "POST", f"/api/tasks/{task_id}/speakers/repair", json_body=payload,
         )
 
     def get_speaker_repair_preview(self, task_id: str) -> dict[str, Any]:

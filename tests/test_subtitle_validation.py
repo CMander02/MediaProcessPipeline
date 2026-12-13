@@ -12,6 +12,21 @@ from app.core.pipeline_steps import subtitles
 from app.services.recognition.subtitle_validation import validate_subtitle_timing
 
 
+def test_youtube_rolling_captions_drop_only_the_redisplayed_line(tmp_path):
+    from app.services.recognition.subtitle_processor import parse_vtt
+
+    path = tmp_path / "zh-Hans.vtt"
+    path.write_text(
+        "WEBVTT\n\n"
+        "00:01.000 --> 00:02.000 align:start position:0%\n第一句\n\n"
+        "00:02.000 --> 00:02.010 align:start position:0%\n第一句\n\n"
+        "00:02.010 --> 00:04.000 align:start position:0%\n第一句\n第<00:00:03.000><c>二句</c>\n\n"
+        "00:04.000 --> 00:05.000\n第二句\n",
+        encoding="utf-8-sig",
+    )
+    assert [cue["text"] for cue in parse_vtt(path)] == ["第一句", "第二句", "第二句"]
+
+
 def cues(*intervals):
     return [
         {"start_ms": start * 1000, "end_ms": end * 1000, "text": "字幕"} for start, end in intervals

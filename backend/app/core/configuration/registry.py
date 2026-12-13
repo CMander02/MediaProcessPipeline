@@ -315,6 +315,9 @@ def _normalize_provider_model_array(
         )
         if record is None:
             continue
+        levels = data.get("reasoning_levels")
+        if isinstance(levels, list):
+            record["reasoning_levels"] = [level for level in levels if isinstance(level, str)]
         seen.add(model_id)
         normalized.append(record)
     return normalized
@@ -583,6 +586,17 @@ def _default_provider_records(data: dict[str, Any]) -> list[dict[str, Any]]:
             models=siliconflow_models,
         )
     )
+
+    groq_models = []
+    for model_id in (data.get("groq_asr_model"), "whisper-large-v3-turbo", "whisper-large-v3"):
+        _merge_provider_model(
+            groq_models, _provider_model_record("groq", model_id, model_type="asr"),
+        )
+    providers.append(_provider_record(
+        provider_id="groq", name="Groq", provider_type="openai_compatible",
+        api_base=data.get("groq_api_base", "https://api.groq.com/openai/v1"),
+        api_key=data.get("groq_api_key"), models=groq_models,
+    ))
 
     openai_model = _provider_model_record(
         "openai",
@@ -1077,8 +1091,10 @@ def _sync_provider_flat_fields(data: dict[str, Any]) -> None:
                 capability = "vision"
             elif provider_id == "custom-embedding-default":
                 capability = "embedding"
-            model = _find_provider_model(provider, capability=capability) or _find_provider_model(
-                provider
+            model = (
+                _find_provider_model(provider, data.get(model_field), capability)
+                or _find_provider_model(provider, capability=capability)
+                or _find_provider_model(provider)
             )
             if model is not None:
                 data[model_field] = model.get("model_id", data.get(model_field, ""))

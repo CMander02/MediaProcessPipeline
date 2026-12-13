@@ -38,8 +38,7 @@ export function AppMenu() {
           className="flex h-8 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-foreground transition-colors hover:bg-muted"
           aria-label="MPP 菜单"
         >
-          <img src="/favicon.svg" className="size-5" alt="" aria-hidden="true" />
-          <span className="text-sm font-semibold tracking-tight">MPP</span>
+          <span className="text-lg font-bold tracking-tight text-primary">MPP</span>
           <HugeiconsIcon icon={ArrowDown01Icon} className="size-3.5 text-muted-foreground" />
         </button>
       </DropdownMenuTrigger>

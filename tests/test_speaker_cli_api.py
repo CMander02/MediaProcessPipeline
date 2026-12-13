@@ -635,3 +635,122 @@ def test_cli_rename_conflict_and_regeneration(workspace, cli, monkeypatch):
     assert "derived_content_stale" in output and "Regeneration queued." in output
     assert reruns == [task_id]
     assert workspace.voices.get_person(target.id).sample_count == 2
+
+
+@pytest.mark.asyncio
+async def test_audio_review_reuses_edited_cues_and_requires_confirmation(workspace, http, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.core.pipeline_steps import state
+    from app.services.analysis.speaker_repair import run_speaker_repair
+    from app.services.recognition import diarization
+
+    task_id = workspace.task.id
+    path = workspace.path
+    url = f"/api/tasks/{task_id}/speakers"
+    worker = queue.TaskQueue()
+    monkeypatch.setattr(queue, "get_task_queue", lambda: worker)
+    monkeypatch.setattr(worker, "advance_to_postprocess", AsyncMock())
+    monkeypatch.setattr(queue, "_release_local_llm_runtime", lambda: None)
+    monkeypatch.setattr(state, "_update_step_progress", AsyncMock())
+    payload = {"mode": "audio", "num_speakers": 2}
+    assert http.post(f"{url}/repair", json={"mode": "audio", "num_speakers": True}).status_code == 422
+    assert http.post(f"{url}/repair", json={"mode": "all", "num_speakers": 2}).status_code == 409
+    assert http.post(f"{url}/repair", json=payload).status_code == 409
+    assert workspace.tasks.get(task_id).status == "completed"
+    recording = path / "原始录音.mp4"
+    recording.write_bytes(b"test")
+    assert "Pyannote" in http.post(f"{url}/repair", json=payload).text
+    monkeypatch.setattr(workspace.config, "pyannote_model_path", "test-model")
+
+    def apply(media, segments, **kwargs):
+        assert media == recording
+        assert kwargs == {"num_speakers": 2, "cache_path": None}
+        assert [row["index"] for row in segments] == [1, 2, 4, 5, 7]
+        assert segments[1]["start"] == 3 and segments[1]["end"] == 5
+        return {"speaker_count": 2, "segments": [
+            {**row, "speaker": speaker}
+            for row, speaker in zip(segments, ["x", "x", "y", "unknown", "y"], strict=True)
+        ]}
+
+    monkeypatch.setattr(diarization, "get_diarization_service", lambda: SimpleNamespace(apply=apply))
+    request = http.post(f"{url}/repair", json=payload)
+    assert request.status_code == 200, request.text
+    worker.advance_to_postprocess.assert_awaited_once_with(task_id)
+    task = workspace.tasks.get(task_id)
+    assert "num_speakers" not in task.options
+    await run_speaker_repair(task)
+    assert task.options["speaker_repair"]["status"] == "needs_review", task.result
+    task.status = TaskStatus.COMPLETED
+    workspace.tasks.save(task)
+    preview = http.get(f"{url}/repair-preview").json()
+    assert preview["report"]["unassigned"] == 1
+    assert "baseline_srt" not in preview and "input_srt" not in preview
+    assert [row["index"] for row in preview["candidates"]] == [1, 2, 4, 7]
+    assert {row["proposed_speaker"] for row in preview["candidates"]} == {"声音 1", "声音 2"}
+    confirm = {"apply_preview": True, "preview_indices": [2], "expected_run_id": "stale"}
+    assert http.post(f"{url}/assign", json=confirm).status_code == 409
+    before = path / "transcript_polished.srt"
+    assert before.read_text(encoding="utf-8") == POLISHED
+    confirm.update(expected_run_id=preview["run_id"], assignments=[{"index": 2, "speaker": "嘉宾"}])
+    assert http.post(f"{url}/assign", json=confirm).json()["indices"] == [2]
+    assert before.read_text(encoding="utf-8") == POLISHED.replace("[UnKnOwN]", "[嘉宾]")
+    assert (path / "transcript.srt").read_text(encoding="utf-8") == RAW
+
+
+def test_voice_mapping_requires_reciprocal_agreement():
+    from app.services.analysis.audio_speaker_review import _match_labels
+
+    def rows(*names):
+        return [{"index": i, "speaker": voice, "start": i, "end": i + 1}
+                for i, voice in enumerate(names)]
+
+    labels = dict(enumerate(["小林", "小林", "小林", "张老师", "张老师", "张老师", "张老师"]))
+    assert _match_labels(rows("a", "a", "a", "a", "b", "b", "b"), labels) == {
+        "a": "小林", "b": "张老师",
+    }
+    result = _match_labels(rows("a", "a", "b", "a", "b", "b", "c"), labels)
+    assert len(set(result.values())) == 3
+    assert not (set(result.values()) & set(labels.values()))
+
+
+def test_audio_review_skips_parallel_cues_and_requires_audible_speech():
+    from app.services.analysis.audio_speaker_review import _reviewable
+    from app.services.recognition.diarization import DiarizationService
+
+    # Unsorted subtitles include nested interruptions. One detected voice spans
+    # all three, which is insufficient to relabel any one of them.
+    rows = [
+        {"index": 2, "start": 1.0, "end": 2.0},
+        {"index": 1, "start": 0.0, "end": 5.0},
+        {"index": 3, "start": 3.0, "end": 4.0},
+        {"index": 4, "start": 5.0, "end": 5.3},
+        {"index": 5, "start": 5.3, "end": 8.0},
+        {"index": 6, "start": 8.0, "end": 10.0},
+        {"index": 7, "start": 10.0, "end": 12.0},
+    ]
+    mapped = DiarizationService.assign_speakers(rows, [
+        {"speaker": "x", "start": 0.0, "end": 6.0},
+        {"speaker": "x", "start": 8.0, "end": 8.6},
+        {"speaker": "x", "start": 9.0, "end": 9.6},
+        {"speaker": "x", "start": 10.0, "end": 11.5},
+        {"speaker": "y", "start": 11.5, "end": 12.0},
+    ])
+    assert [r["index"] for r in _reviewable(mapped)] == [6]
+
+
+def test_archived_playback_rejects_external_files_and_ambiguous_sources(workspace):
+    from app.core.media_retention import archived_playback
+
+    path = workspace.path
+    external = path.parent / "other.wav"
+    external.touch()
+    metadata = {"file_path": str(external)}
+    assert archived_playback(path, metadata) is None
+    for name in ("a.mp4", "b.mp4"):
+        (path / name).touch()
+    assert archived_playback(path, metadata) is None
+    (path / "media_assets.json").write_text(json.dumps({
+        "assets": {"../other.wav": {"playback": True}, "b.mp4": {"playback": True}},
+    }))
+    assert archived_playback(path, metadata) == path / "b.mp4"
