@@ -8,6 +8,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from rich.text import Text
 from typer.testing import CliRunner
 
 from app.api.routes import tasks as task_routes
@@ -94,8 +95,10 @@ def test_help_exposes_the_documented_command_tree():
 def test_task_help_explains_partial_and_full_reruns():
     result = runner.invoke(app, ["--skip-version-check", "--plain", "task", "rerun", "--help"])
     assert result.exit_code == 0, result.output
+    # Rich can style the two leading dashes separately on CI terminals.
+    help_text = Text.from_ansi(result.stdout).plain
     for option in ("--from", "--focus", "--full", "--checkpoint"):
-        assert option in result.stdout
+        assert option in help_text
 
 
 def test_sync_transfer_streams_one_completed_task_without_media_by_default(
