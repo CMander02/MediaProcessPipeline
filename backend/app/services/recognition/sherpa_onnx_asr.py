@@ -111,12 +111,13 @@ def _merge_timed_units(
     max_segment_sec: float = 12.0,
     token_stream: bool = False,
     end_bound: float | None = None,
+    pause_sec: float | None = None,
 ) -> list[dict[str, Any]]:
     segments: list[dict[str, Any]] = []
     current_text = ""
     current_start: float | None = None
     current_end = 0.0
-    for unit in units:
+    for index, unit in enumerate(units):
         text = str(unit.get("text") or "")
         if not text.strip():
             continue
@@ -130,8 +131,14 @@ def _merge_timed_units(
             token_stream=token_stream,
         )
         current_end = end
+        pause = (
+            pause_sec is not None and index + 1 < len(units)
+            and float(units[index + 1].get("start", 0.0)) + offset - end >= pause_sec
+        )
         if current_end > current_start and (
-            _SENTENCE_END.search(text.strip()) or current_end - current_start >= max_segment_sec
+            pause
+            or _SENTENCE_END.search(text.strip())
+            or current_end - current_start >= max_segment_sec
         ):
             segments.append(
                 {

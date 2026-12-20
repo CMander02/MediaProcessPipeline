@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-import os
-import sys
 import ipaddress
+import os
+import ssl
+import sys
+import threading
 import urllib.parse
 import urllib.request
 from typing import Any
-
 
 _DISABLED_PROXY_VALUES = {"direct", "none", "off", "false", "0"}
 
@@ -143,3 +144,31 @@ def httpx_client_kwargs(target_url: str | None = None) -> dict[str, Any]:
     if proxy == "":
         return {"trust_env": False, "proxy": None}
     return {"trust_env": False, "proxy": proxy}
+
+
+_remote_tls_lock = threading.Lock()
+_remote_tls: tuple[tuple, ssl.SSLContext] | None = None
+
+
+def remote_httpx_client_kwargs(target_url: str) -> dict[str, Any]:
+    """Build polling options in a worker thread. Share trust roots, never client state."""
+    import certifi
+    import httpx
+
+    global _remote_tls
+    options = httpx_client_kwargs(target_url)
+    trust_env = options["trust_env"]
+    cafile = os.environ.get("SSL_CERT_FILE") if trust_env else None
+    if not cafile and trust_env and os.environ.get("SSL_CERT_DIR"):
+        # A directory's timestamp does not reflect edits to individual certificates.
+        return {**options, "verify": httpx.create_ssl_context(trust_env=True)}
+
+    # HTTPX otherwise reloads the whole CA bundle for both the direct and proxy
+    # transports on every poll. Serialize the first load across the three workers.
+    bundle = cafile or certifi.where()
+    with _remote_tls_lock:
+        info = os.stat(bundle)
+        key = (trust_env, bundle, info.st_mtime_ns, info.st_size, info.st_ino)
+        if _remote_tls is None or _remote_tls[0] != key:
+            _remote_tls = (key, httpx.create_ssl_context(trust_env=trust_env))
+        return {**options, "verify": _remote_tls[1]}

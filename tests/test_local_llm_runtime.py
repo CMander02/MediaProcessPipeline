@@ -1,4 +1,5 @@
 import logging
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -102,6 +103,50 @@ class Process:
 
     def wait(self, timeout):
         return self.returncode
+
+
+@pytest.mark.parametrize("device,layers", [("cpu", "0"), ("cuda", "99")])
+def test_dflash_restarts_on_draft_or_plugin_changes_and_isolates_child_env(
+    monkeypatch, startup, tmp_path, device, layers,
+):
+    runtime, config, _ = startup
+    spawned = []
+    plugin = tmp_path / "插件 🎧" / "ggml-cuda.dll"
+    original_path = os.environ.get("PATH")
+    monkeypatch.setenv("GGML_BACKEND_PATH", "existing")
+    monkeypatch.setattr(
+        module.LocalLlamaCppRuntime, "_resolve_device", staticmethod(lambda value: value),
+    )
+    monkeypatch.setattr(runtime, "_wait_until_ready", lambda timeout: None)
+
+    def spawn(args, **kwargs):
+        spawned.append((args, kwargs["env"]))
+        return Process()
+
+    monkeypatch.setattr(module.subprocess, "Popen", spawn)
+    draft = str(tmp_path / "draft.gguf")
+    spec = dict(config, device=device, dflash_model_path=draft, ggml_backend_path=str(plugin))
+    try:
+        runtime.ensure(spec)
+        runtime.ensure(spec)
+        other = {**spec, "dflash_model_path": str(tmp_path / "other.gguf")}
+        runtime.ensure(other)
+        runtime.ensure({**other, "ggml_backend_path": ""})
+        runtime.ensure({**config, "device": device})
+    finally:
+        runtime.stop()
+    assert len(spawned) == 4
+    args, env = spawned[0]
+    assert args[args.index("-md") + 1] == draft
+    assert args[args.index("--spec-type") + 1] == "draft-dflash"
+    assert args[args.index("--spec-draft-ngl") + 1] == layers
+    assert args[args.index("--spec-draft-n-max") + 1] == "7"
+    assert env["GGML_BACKEND_PATH"] == str(plugin)
+    assert env["PATH"].split(os.pathsep)[0] == str(plugin.parent)
+    assert os.environ["GGML_BACKEND_PATH"] == "existing"
+    assert os.environ.get("PATH") == original_path
+    assert spawned[2][1] is spawned[3][1] is None
+    assert "--spec-type" not in spawned[3][0]
 
 
 def test_start_retains_native_log_and_closes_it_on_stop(monkeypatch, startup, caplog):

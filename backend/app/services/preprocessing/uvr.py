@@ -477,7 +477,9 @@ async def separate_vocals(
     import asyncio
 
     rt = get_runtime_settings()
-    if os.name == "nt" and resolve_compute_device(rt.uvr_device, "torch", detect_compute_capabilities()) == "cuda":
+    if os.name == "nt" and resolve_compute_device(
+        rt.uvr_device, "torch", await asyncio.to_thread(detect_compute_capabilities)
+    ) == "cuda":
         return await asyncio.to_thread(
             _separate_vocals_in_subprocess,
             audio_path,

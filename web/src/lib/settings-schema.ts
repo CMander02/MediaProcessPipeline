@@ -163,6 +163,9 @@ export interface RuntimeSettings {
   groq_asr_timeout_sec?: number
   siliconflow_asr_max_chunk_sec?: number
   siliconflow_asr_timeout_sec?: number
+  siliconflow_asr_chunk_strategy?: "ffmpeg" | "auto" | "vad"
+  siliconflow_asr_timestamp_mode?: "auto" | "qwen_forced"
+  siliconflow_asr_language?: string
   siliconflow_api_base?: string
   siliconflow_api_key?: string
   siliconflow_asr_model?: string

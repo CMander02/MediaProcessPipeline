@@ -24,7 +24,7 @@ from app.core.compute_device import ComputeCapabilities
 def test_desktop_acceleration(
     monkeypatch, system, machine, nvidia, device, layers, expected_layers
 ):
-    monkeypatch.setattr(module, "detect_compute_capabilities", lambda: ComputeCapabilities(
+    monkeypatch.setattr(module, "detect_host_capabilities", lambda: ComputeCapabilities(
         cuda_available=nvidia, metal_available=system == "darwin" and machine == "arm64",
     ))
     args = module.LocalLlamaCppRuntime._device_args({"device": device, "n_gpu_layers": layers})

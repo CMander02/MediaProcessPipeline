@@ -1,4 +1,5 @@
 import { useCallback, useSyncExternalStore } from "react"
+import { useOnline } from "@/hooks/use-app-access-context"
 import { api } from "@/lib/api"
 import { archiveCacheScope, archiveServerKey, rememberArchiveWorkspace } from "@/lib/archive-cache-scope"
 import type { LibraryDirectory } from "@/lib/library-types"
@@ -25,6 +26,10 @@ const subscribe = (listener: () => void) => {
   }
 }
 const publish = () => listeners.forEach((listener) => listener())
+function subscribeOffline(listener: () => void) {
+  window.addEventListener("mpp:offline-scope-change", listener)
+  return () => window.removeEventListener("mpp:offline-scope-change", listener)
+}
 function key() { return `mpp-library:${archiveCacheScope()}` }
 export function libraryDirectorySnapshot(): LibraryDirectory {
   const id = key()
@@ -48,8 +53,8 @@ export function refreshLibraryDirectory() {
     snapshots.set(resolvedKey, directory)
     try { localStorage.setItem(resolvedKey, JSON.stringify(directory)) } catch { /* Keep the in-memory directory. */ }
     publish()
-    if (!previous || previous.library_revision !== directory.library_revision
-      || Object.entries(directory.processed_at ?? {}).some(([contentKey, time]) => previous.processed_at?.[contentKey] !== time)) {
+    if (previous && previous !== empty && (previous.library_revision !== directory.library_revision
+      || Object.entries(directory.processed_at ?? {}).some(([contentKey, time]) => previous.processed_at?.[contentKey] !== time))) {
       window.dispatchEvent(new Event("mpp:library-directory-change"))
     }
   }).finally(() => { if (requests.get(id) === request) requests.delete(id) })
@@ -60,7 +65,8 @@ export function libraryChanged() {
   window.dispatchEvent(new Event("mpp:library-change"))
 }
 export function useLibraryDirectory() {
-  const directory = useSyncExternalStore(subscribe, libraryDirectorySnapshot)
-  const refresh = useCallback(() => refreshLibraryDirectory(), [])
+  const online = useOnline()
+  const directory = useSyncExternalStore(online ? subscribe : subscribeOffline, libraryDirectorySnapshot)
+  const refresh = useCallback(() => online ? refreshLibraryDirectory() : Promise.resolve(), [online])
   return { ...directory, refresh }
 }

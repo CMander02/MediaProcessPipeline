@@ -1,5 +1,11 @@
 import type { Task } from "@/lib/api"
 
+/** Download completion is persisted before the task waits for the compute worker. */
+export function waitingAfterDownload(task?: Task): boolean {
+  return Boolean(task && task.task_type === "pipeline" && (task.status === "processing" || task.status === "queued")
+    && task.current_step === "download" && task.completed_steps?.includes("download") && /^https?:\/\//i.test(task.source))
+}
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /** Human-readable name for a task: its archive folder, else something recognizable from the source. */

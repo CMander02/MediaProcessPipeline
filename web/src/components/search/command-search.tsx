@@ -31,6 +31,9 @@ import { closeSearch, openSearch, toggleSearch, useSearchOpen } from "@/lib/sear
 import { matchParts, snippetAround } from "@/lib/search-snippet"
 import { archiveDisplayTitle } from "@/lib/task-display"
 import { cn } from "@/lib/utils"
+import { useOnline } from "@/hooks/use-app-access-context"
+import { usePlatform } from "@/platform/use-platform"
+import { createArchiveRepository } from "@/repositories/archive-repository"
 import type { ArchiveItem } from "@/repositories/archive-types"
 
 type IconData = Parameters<typeof HugeiconsIcon>[0]["icon"]
@@ -44,6 +47,7 @@ type Item =
 const SCOPES = ["全部", "文件", "字幕与说话人", "操作"] as const
 type Scope = (typeof SCOPES)[number]
 interface Results {
+  online: boolean
   query: string
   scope: Scope
   titles: ArchiveItem[]
@@ -52,7 +56,7 @@ interface Results {
   errors: string[]
 }
 
-const EMPTY: Results = { query: "", scope: "全部", titles: [], total: 0, transcripts: null, errors: [] }
+const EMPTY: Results = { online: true, query: "", scope: "全部", titles: [], total: 0, transcripts: null, errors: [] }
 const MIN_TRANSCRIPT_QUERY = 2
 
 const COMMANDS = [
@@ -134,8 +138,11 @@ export function CommandSearch() {
 }
 
 function SearchPanel() {
+  const online = useOnline()
+  const platform = usePlatform()
   const [query, setQuery] = useState("")
-  const [scope, setScope] = useState<Scope>("全部")
+  const [selectedScope, setScope] = useState<Scope>("全部")
+  const scope = online ? selectedScope : "文件"
   const [results, setResults] = useState<Results>(EMPTY)
   const [activeIndex, setActiveIndex] = useState(0)
   const listRef = useRef<HTMLDivElement>(null)
@@ -144,18 +151,19 @@ function SearchPanel() {
   const wantsTitles = scope === "全部" || scope === "文件"
   const wantsTranscripts = scope === "全部" || scope === "字幕与说话人"
   const searchLines = wantsTranscripts && text.length >= MIN_TRANSCRIPT_QUERY
-  const remote = Boolean(text) && (wantsTitles || searchLines)
+  const searching = Boolean(text) && (wantsTitles || searchLines)
 
   // A cleared input, a changed scope or a closed dialog also invalidates in-flight results.
   useEffect(() => {
-    if (!remote) return
+    if (!searching) return
     let disposed = false
     let timer: number
     const search = async () => {
       const errors: string[] = []
+      const titleQuery = { page: 1, page_size: 6, search: text, include_folders: false, media: "all", source: "all", sort: "created_desc" } as const
       const [page, transcripts] = await Promise.all([
         wantsTitles
-          ? api.archives.page({ page: 1, page_size: 6, search: text, include_folders: false, media: "all", source: "all", sort: "created_desc" })
+          ? (online ? api.archives.page(titleQuery) : createArchiveRepository(platform).listPage(titleQuery, true))
             .catch(() => { errors.push("文件"); return null })
           : null,
         searchLines
@@ -164,7 +172,7 @@ function SearchPanel() {
       ])
       if (disposed) return
       const titles = page?.archives ?? []
-      const next = { query: text, scope, titles, total: page?.total ?? titles.length, transcripts, errors }
+      const next = { online, query: text, scope, titles, total: page?.total ?? titles.length, transcripts, errors }
       setResults(next)
       // Recheck until indexing completes. Never re-fetch the title list while waiting.
       const refresh = async () => {
@@ -184,10 +192,10 @@ function SearchPanel() {
       disposed = true
       window.clearTimeout(timer)
     }
-  }, [remote, text, scope, searchLines, wantsTitles])
+  }, [online, platform, searching, text, scope, searchLines, wantsTitles])
 
-  const shown = remote && results.query === text && results.scope === scope ? results : EMPTY
-  const pending = remote && shown === EMPTY
+  const shown = searching && results.online === online && results.query === text && results.scope === scope ? results : EMPTY
+  const pending = searching && shown === EMPTY
   const indexing = shown.transcripts?.indexing
   const items = useMemo<Item[]>(() => {
     const lower = text.toLowerCase()
@@ -285,7 +293,7 @@ function SearchPanel() {
             value={query}
             onChange={(event) => { setQuery(event.target.value); setActiveIndex(0) }}
             onKeyDown={onKeyDown}
-            placeholder={scope === "全部" ? "搜索文件、字幕、说话人或操作" : `搜索${scope === "文件" ? "文件标题" : scope}`}
+            placeholder={!online ? "搜索本机文件标题" : scope === "全部" ? "搜索文件、字幕、说话人或操作" : `搜索${scope === "文件" ? "文件标题" : scope}`}
             aria-label="搜索"
             role="combobox"
             aria-expanded="true"
@@ -301,7 +309,7 @@ function SearchPanel() {
           </button>
         </div>
         <div role="group" aria-label="搜索范围" className="flex shrink-0 items-center gap-1 overflow-x-auto border-b px-3 sm:gap-3 sm:px-5">
-          {SCOPES.map((value) => (
+          {SCOPES.filter((value) => online || value === "文件").map((value) => (
             <button
               key={value}
               type="button"
@@ -377,7 +385,9 @@ function SearchPanel() {
           )}
 
           {nothing && <p className="px-3 py-8 text-center text-sm text-muted-foreground">没有找到「{text}」</p>}
-          {!text && scope === "文件" && <p className="p-8 text-center text-sm text-muted-foreground">输入标题，搜索所有文件夹中的文件</p>}
+          {!text && scope === "文件" && <p className="p-8 text-center text-sm text-muted-foreground">
+            {online ? "输入标题，搜索所有文件夹中的文件" : "可搜索已同步到本机的文件"}
+          </p>}
           {!text && scope === "字幕与说话人" && <p className="p-8 text-center text-sm text-muted-foreground">输入说话人或一句话，打开字幕对应的时间点</p>}
           {shown.errors.length > 0 && <p role="status" className="px-3 py-2 text-sm text-muted-foreground">{shown.errors.join("、")}搜索暂时不可用，请检查后端连接。</p>}
           {tooShort && (

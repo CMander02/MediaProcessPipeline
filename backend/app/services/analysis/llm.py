@@ -17,7 +17,7 @@ from app.core.atomic_file import atomic_write_text
 from app.core.compute_device import detect_compute_capabilities, resolve_compute_device
 from app.core.config import get_settings
 from app.core.logging_setup import log_event
-from app.core.model_router import resolve_llm_binding
+from app.core.model_router import resolve_llm_binding, resolve_polish_llm_binding
 from app.core.settings import get_runtime_settings
 from app.services.analysis import mindmap_outputs as _mindmap_outputs
 from app.services.analysis import response_parsing as _response_parsing
@@ -154,8 +154,12 @@ def _load_local_llm(model_path: str, device: str = "auto", dtype: str = "bfloat1
     """
     try:
         import torch  # noqa: F401 - verify the optional runtime can be imported
-        from transformers import AutoConfig, AutoTokenizer
-        from transformers.utils import logging as hf_logging
+
+        from app.services.transformers_imports import parallel_transformers_imports
+
+        with parallel_transformers_imports():
+            from transformers import AutoConfig, AutoTokenizer
+            from transformers.utils import logging as hf_logging
     except ImportError as e:
         raise RuntimeError(
             "transformers/torch not installed. Sync the project environment first: uv sync"
@@ -323,7 +327,9 @@ class LLMService:
         infer_lock = _get_local_llm_infer_lock()
 
         device = resolve_compute_device(
-            getattr(rt, "local_llm_device", "auto") or "auto", "transformers", detect_compute_capabilities(),
+            getattr(rt, "local_llm_device", "auto") or "auto",
+            "transformers",
+            await asyncio.to_thread(detect_compute_capabilities),
         )
         dtype = getattr(rt, "local_llm_dtype", "bfloat16") or "bfloat16"
         async with load_lock:
@@ -514,7 +520,8 @@ class LLMService:
                 return await self._call_local(prompt, system_prompt=system_prompt, stage=stage)
             log_event(logger, logging.WARNING, "llm.local.fallback", reason="model_path_empty")
             provider_override = ""
-            provider = resolve_llm_binding(rt, stage=stage).provider
+            binding = resolve_llm_binding(rt, stage=stage)
+            provider = binding.provider
 
         if provider == "deepseek":
             return await self._call_deepseek(
@@ -1015,6 +1022,7 @@ class LLMService:
                             gist=context.get("gist", ""),
                             keywords=context.get("keywords"),
                             proper_nouns=context.get("proper_nouns"),
+                            user_hotwords=context.get("user_hotwords"),
                             entities=context.get("entities"),
                             speaker_ids=speaker_ids,
                             timeline_context=self._polish_timeline_context(context, rows),
@@ -1338,7 +1346,9 @@ class LLMService:
         The simple prompt is only safe for short, single-block text.
         """
         rt = get_runtime_settings()
-        provider_override = rt.polish_provider
+        # Resolve the stage before sizing batches. Legacy local settings can
+        # coexist with a CLI binding that requires shorter subtitle windows.
+        provider_override = resolve_polish_llm_binding(rt).provider
         if context is None:
             context = {}
         if self._parse_srt(text):
@@ -1616,11 +1626,10 @@ class LLMService:
                 provider_override=provider_override,
             )
         else:
-            # Short clips need the same source-derived timestamps as long ones.
-            # A compact list of grounded points is enough until there are enough
-            # distinct points for the global organizer to add topic parents.
+            # A short clip fits in one extraction. Let the model name adjacent
+            # topics here and reserve another call for an unusable structure.
             from app.services.analysis.grounded_outline import (
-                GROUNDED_OUTLINE_SCHEMA, SYSTEM_PROMPT, grounded_chapter_outline,
+                TOPICAL_OUTLINE_SCHEMA, TOPICAL_SYSTEM_PROMPT, grounded_chapter_outline,
             )
             from app.services.analysis.long_text import prompt_budget
 
@@ -1628,12 +1637,17 @@ class LLMService:
                 return await self._call(
                     prompt, system_prompt=system_prompt,
                     provider_override=provider_override, stage="mindmap",
-                    response_schema=GROUNDED_OUTLINE_SCHEMA,
+                    response_schema=TOPICAL_OUTLINE_SCHEMA,
                 )
 
             result = await grounded_chapter_outline(
-                (metadata or {}).get("title") or "内容要点", text, call,
-                budget=max(1024, prompt_budget(provider_override, "mindmap", SYSTEM_PROMPT) - 512),
+                (metadata or {}).get("title") or "内容要点",
+                text,
+                call,
+                budget=max(
+                    1024, prompt_budget(provider_override, "mindmap", TOPICAL_SYSTEM_PROMPT) - 512
+                ),
+                topics=True,
             )
         result = await self._organize_mindmap(result, user_language, provider_override)
         return normalize_chinese_script(
@@ -1741,18 +1755,10 @@ class LLMService:
         segments = self._parse_srt(text)
 
         if segments:
-            # Split into groups of ~120 segments
-            chunk_size = min(120, max(80, len(segments) // 8))
             chapter_texts = {}
-            stride = chunk_size - 4
-            for i in range(0, len(segments), stride):
-                batch = segments[i : i + chunk_size]
-                label = (
-                    f"Part {i // stride + 1} ({batch[0]['timestamp'].split('-->')[0].strip()})"
-                )
+            for i, batch in enumerate(_mindmap_outputs._auto_chapter_batches(segments), 1):
+                label = f"Part {i} ({batch[0]['timestamp'].split('-->')[0].strip()})"
                 chapter_texts[label] = self._segments_to_srt(batch)
-                if i + chunk_size >= len(segments):
-                    break
         else:
             from app.services.analysis.long_text import split_overlapping
             chapter_texts = {

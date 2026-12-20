@@ -11,7 +11,7 @@ import { rememberArchiveWorkspace } from "@/lib/archive-cache-scope"
 import { navigate } from "@/lib/router"
 import { applyAndroidCapabilities } from "@/platform/capabilities"
 import { bundledDefaultServerUrl, normalizeServerUrl } from "@/platform/server-url"
-import type { ConnectInput, OfflineArchiveRecord, OfflineSyncStatus, PlatformAdapter } from "@/platform/types"
+import type { ConnectInput, OfflineArchiveFile, OfflineArchiveRecord, OfflineSyncStatus, PlatformAdapter } from "@/platform/types"
 
 const SERVER_URL_KEY = "mpp_server_url"
 const WORKSPACES_KEY = "mpp_offline_workspaces"
@@ -39,7 +39,8 @@ interface FileDownloadPlugin {
 interface OfflineArchivePlugin {
   selectWorkspace(options: OfflineScope): Promise<OfflineSyncStatus>
   getStatus(options: OfflineScope): Promise<OfflineSyncStatus>
-  listArchives(options: OfflineScope): Promise<{ archives: OfflineArchiveRecord[] }>
+  listArchives(options: OfflineScope & { previewOnly: boolean }): Promise<{ archives: OfflineArchiveRecord[] }>
+  getCovers(options: OfflineScope & { archiveIds: string[] }): Promise<{ covers: Record<string, OfflineArchiveFile[]> }>
   getArchive(options: OfflineScope & { archiveId: string }): Promise<{ archive: OfflineArchiveRecord }>
   readText(options: OfflineScope & { archiveId: string; relativePath: string }): Promise<{ content: string }>
   sync(options: OfflineScope & { token: string }): Promise<OfflineSyncStatus>
@@ -65,6 +66,7 @@ let workspaceId = ""
 let connectionRevision = 0
 let savedWorkspaces: Record<string, string> = {}
 let scopeTransition: Promise<void> = Promise.resolve()
+let pendingWorkspace: { revision: number; request: Promise<void> } | undefined
 
 async function selectOfflineWorkspace(nextWorkspace: string) {
   workspaceId = nextWorkspace
@@ -78,16 +80,26 @@ async function selectOfflineWorkspace(nextWorkspace: string) {
   window.dispatchEvent(new Event("mpp:offline-library-change"))
 }
 
-async function refreshOfflineWorkspace() {
-  if (!serverUrl) return
-  const revision = connectionRevision
+function refreshOfflineWorkspace() {
+  if (!serverUrl) return Promise.resolve()
+  if (pendingWorkspace?.revision === connectionRevision) return pendingWorkspace.request
+  const request = resolveWorkspace(connectionRevision).finally(() => {
+    if (pendingWorkspace?.request === request) pendingWorkspace = undefined
+  })
+  pendingWorkspace = { revision: connectionRevision, request }
+  return request
+}
+
+async function resolveWorkspace(revision: number) {
   const status = await api.sync.status()
   if (revision !== connectionRevision) throw new Error("服务器连接已切换")
   if (!status.workspace_id) throw new Error("服务器未返回资料库标识，请升级服务器")
   if (status.workspace_id !== workspaceId) await selectOfflineWorkspace(status.workspace_id)
   if (revision !== connectionRevision) throw new Error("服务器连接已切换")
-  savedWorkspaces[serverUrl] = workspaceId
-  await Preferences.set({ key: WORKSPACES_KEY, value: JSON.stringify(savedWorkspaces) })
+  if (savedWorkspaces[serverUrl] !== workspaceId) {
+    savedWorkspaces[serverUrl] = workspaceId
+    await Preferences.set({ key: WORKSPACES_KEY, value: JSON.stringify(savedWorkspaces) })
+  }
 }
 
 async function withOfflineScope<T>(read: (scope: OfflineScope) => Promise<T>): Promise<T> {
@@ -137,41 +149,40 @@ async function handleBackButton() {
 }
 
 async function registerNativeListeners() {
-  await App.addListener("backButton", () => void handleBackButton())
-  await App.addListener("appStateChange", ({ isActive }) => {
-    if (isActive) {
-      void refreshOfflineWorkspace().catch(() => {})
-      window.dispatchEvent(new Event("mpp:app-resume"))
-    }
-  })
-  await Network.addListener("networkStatusChange", ({ connected }) => {
-    if (connected) void refreshOfflineWorkspace().catch(() => {})
-    window.dispatchEvent(new Event(connected ? "online" : "offline"))
-    window.dispatchEvent(new CustomEvent("mpp:network-change", { detail: { connected } }))
-  })
-  await Keyboard.addListener("keyboardWillShow", ({ keyboardHeight }) => {
-    document.documentElement.classList.add("keyboard-open")
-    document.documentElement.style.setProperty("--keyboard-height", `${keyboardHeight}px`)
-  })
-  await Keyboard.addListener("keyboardDidHide", () => {
-    document.documentElement.classList.remove("keyboard-open")
-    document.documentElement.style.setProperty("--keyboard-height", "0px")
-  })
-  await ShareTarget.addListener("shareReceived", ({ text }) => {
-    applySharedText(text)
-    void ShareTarget.getPendingShare()
-  })
-  await OfflineArchive.addListener("syncProgress", (status) => {
-    if (status.serverUrl !== serverUrl || status.workspaceId !== workspaceId) return
-    window.dispatchEvent(new CustomEvent("mpp:offline-sync-change", { detail: status }))
-    if (lastOfflineArchiveCount !== status.archiveCount) {
-      lastOfflineArchiveCount = status.archiveCount
-      window.dispatchEvent(new Event("mpp:offline-library-change"))
-    }
-  })
   window.addEventListener("mpp:workspace-change", () => {
+    connectionRevision += 1
     void selectOfflineWorkspace("").then(refreshOfflineWorkspace).catch(() => {})
   })
+  await Promise.allSettled([
+    App.addListener("backButton", () => void handleBackButton()),
+    App.addListener("appStateChange", ({ isActive }) => {
+      if (isActive) window.dispatchEvent(new Event("mpp:app-resume"))
+    }),
+    Network.addListener("networkStatusChange", ({ connected }) => {
+      window.dispatchEvent(new Event(connected ? "online" : "offline"))
+      window.dispatchEvent(new CustomEvent("mpp:network-change", { detail: { connected } }))
+    }),
+    Keyboard.addListener("keyboardWillShow", ({ keyboardHeight }) => {
+      document.documentElement.classList.add("keyboard-open")
+      document.documentElement.style.setProperty("--keyboard-height", `${keyboardHeight}px`)
+    }),
+    Keyboard.addListener("keyboardDidHide", () => {
+      document.documentElement.classList.remove("keyboard-open")
+      document.documentElement.style.setProperty("--keyboard-height", "0px")
+    }),
+    ShareTarget.addListener("shareReceived", ({ text }) => {
+      applySharedText(text)
+      void ShareTarget.getPendingShare()
+    }),
+    OfflineArchive.addListener("syncProgress", (status) => {
+      if (status.serverUrl !== serverUrl || status.workspaceId !== workspaceId) return
+      window.dispatchEvent(new CustomEvent("mpp:offline-sync-change", { detail: status }))
+      if (lastOfflineArchiveCount !== status.archiveCount) {
+        lastOfflineArchiveCount = status.archiveCount
+        window.dispatchEvent(new Event("mpp:offline-library-change"))
+      }
+    }),
+  ])
   applySharedText((await ShareTarget.getPendingShare()).text)
 }
 
@@ -191,11 +202,14 @@ export function createCapacitorPlatform(): PlatformAdapter {
       token = savedToken.token ?? ""
       try { savedWorkspaces = JSON.parse(workspaces.value || "{}") } catch { savedWorkspaces = {} }
       applyApiConnection()
-      await selectOfflineWorkspace(savedWorkspaces[serverUrl] ?? "")
-      // Offline startup keeps the last confirmed workspace for this server.
-      try { await refreshOfflineWorkspace() } catch { /* Cached files stay available offline. */ }
-      await Promise.all([registerNativeListeners(), this.syncTheme(document.documentElement.classList.contains("dark"))])
       document.documentElement.dataset.platform = "android"
+      // Only the saved scope can be read before authentication. The first
+      // authorized sync verifies the current workspace before writing to it.
+      await Promise.all([
+        selectOfflineWorkspace(savedWorkspaces[serverUrl] ?? ""),
+        registerNativeListeners(),
+        this.syncTheme(document.documentElement.classList.contains("dark")).catch(() => {}),
+      ])
     },
     async getConnection() {
       return { serverUrl, configured: Boolean(serverUrl) }
@@ -211,12 +225,9 @@ export function createCapacitorPlatform(): PlatformAdapter {
       try {
         // Hide the previous library and stop its native sync before connecting.
         await selectOfflineWorkspace("")
-        const health = await api.health()
-        const auth = await api.auth.status()
+        const [health, auth, capabilities] = await Promise.all([api.health(), api.auth.status(), api.capabilities(undefined, false)])
         if (auth.required && !auth.authenticated) throw new Error("API Token 验证失败")
-        await api.auth.unlockForNative(nextToken)
-        const capabilities = await api.capabilities()
-        await refreshOfflineWorkspace()
+        await Promise.all([api.auth.unlockForNative(nextToken), refreshOfflineWorkspace()])
         await SecureCredentials.setToken({ token })
         await Preferences.set({ key: SERVER_URL_KEY, value: serverUrl })
         window.dispatchEvent(new Event("mpp:connection-change"))
@@ -284,8 +295,11 @@ export function createCapacitorPlatform(): PlatformAdapter {
         throw error
       }
     },
-    async listOfflineArchives() {
-      return (await withOfflineScope((scope) => OfflineArchive.listArchives(scope))).archives ?? []
+    async listOfflineArchives(previewOnly = false) {
+      return (await withOfflineScope((scope) => OfflineArchive.listArchives({ ...scope, previewOnly }))).archives ?? []
+    },
+    async getOfflineCovers(archiveIds) {
+      return (await withOfflineScope((scope) => OfflineArchive.getCovers({ ...scope, archiveIds }))).covers ?? {}
     },
     async getOfflineArchive(archiveId) {
       try {

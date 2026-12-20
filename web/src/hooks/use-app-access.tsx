@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react"
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
 
 import { AppShell } from "@/components/app-shell/app-shell"
+import { LibraryLoading } from "@/components/library/library-loading"
 import { NativeConnectionScreen } from "@/components/native-connection"
+import { PHONE_SETTINGS_QUERY } from "@/components/settings/device-policy"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { LoadingState, OfflineState, UnauthorizedState } from "@/components/ui/page-state"
@@ -13,7 +15,7 @@ import type { ServerConnection } from "@/platform"
 
 const OFFLINE_CAPABILITIES: Capabilities = {
   mode: "remote",
-  authenticated: true,
+  authenticated: false,
   url_submission: false,
   browser_file_upload: false,
   browser_folder_upload: false,
@@ -32,76 +34,152 @@ export function AppAccessBoundary({ children }: { children: ReactNode }) {
   const [capabilities, setCapabilities] = useState<Capabilities | null>(null)
   const [connection, setConnection] = useState<ServerConnection | null>(null)
   const [connectionDown, setConnectionDown] = useState(false)
+  const [networkOffline, setNetworkOffline] = useState(false)
   const [editingConnection, setEditingConnection] = useState(false)
   const [unlockToken, setUnlockToken] = useState("")
   const [unlocking, setUnlocking] = useState(false)
   const [unlockError, setUnlockError] = useState<string | null>(null)
-  const [offlineArchiveCount, setOfflineArchiveCount] = useState(0)
+  const [offlineArchiveCount, setOfflineArchiveCount] = useState<number | null>(platform.isNative ? null : 0)
+  const pending = useRef<{ controller: AbortController; promise: Promise<void> } | null>(null)
 
-  const refresh = useCallback(async () => {
-    try {
-      const [nextAuth, nextCapabilities] = await Promise.all([api.auth.status(), api.capabilities()])
-      setAuth(nextAuth)
-      setCapabilities(platform.applyCapabilities(nextCapabilities))
-      setConnectionDown(false)
-    } catch {
+  const cancelRefresh = useCallback(() => {
+    pending.current?.controller.abort()
+    pending.current = null
+  }, [])
+  const expireAccess = useCallback(() => {
+    cancelRefresh()
+    setAuth((current) => ({ required: true, authenticated: false, mode: current?.mode ?? "remote" }))
+    setCapabilities(null)
+    setConnectionDown(false)
+  }, [cancelRefresh])
+  const refresh = useCallback(() => {
+    if (pending.current) return pending.current.promise
+    const controller = new AbortController()
+    const { signal } = controller
+    const timeout = window.setTimeout(() => {
+      if (signal.aborted) return
+      cancelRefresh()
       setConnectionDown(true)
-    }
-  }, [platform])
+    }, 12_000)
+    signal.addEventListener("abort", () => window.clearTimeout(timeout), { once: true })
+    const phone = platform.isNative || window.matchMedia?.(PHONE_SETTINGS_QUERY).matches
+    const promise = api.capabilities(signal, !phone)
+      .then(async (nextCapabilities) => {
+        if (signal.aborted) return
+        const { required, authenticated, mode } = nextCapabilities
+        // Older daemons don't include the full access status in capabilities.
+        const nextAuth = typeof required === "boolean"
+          ? { required, authenticated, mode }
+          : await api.auth.status(signal)
+        if (signal.aborted) return
+        setAuth(nextCapabilities.authenticated === false ? { ...nextAuth, authenticated: false } : nextAuth)
+        setCapabilities(platform.applyCapabilities(nextCapabilities))
+        setConnectionDown(false)
+      })
+      .catch((error) => {
+        if (signal.aborted) return
+        if (error?.status === 401) expireAccess()
+        else setConnectionDown(true)
+      })
+      .finally(() => {
+        window.clearTimeout(timeout)
+        if (pending.current?.controller === controller) pending.current = null
+      })
+    pending.current = { controller, promise }
+    return promise
+  }, [cancelRefresh, expireAccess, platform])
 
   useEffect(() => {
     let active = true
-    void platform.getConnection().then((nextConnection) => {
-      if (!active) return
-      setConnection(nextConnection)
-      if (nextConnection.configured) void refresh()
-    })
-    void platform.getNetworkStatus().then((connected) => {
-      if (active && !connected) setConnectionDown(true)
-    })
-    if (platform.isNative) {
-      void platform.getOfflineSyncStatus().then((status) => {
-        if (active) setOfflineArchiveCount(status.archiveCount)
+    let configured = false
+    let disconnected = false
+    let networkChanged = false
+    let connectionVersion = 0
+    const readConnection = () => {
+      const version = ++connectionVersion
+      void platform.getConnection().then((nextConnection) => {
+        if (!active || version !== connectionVersion) return
+        configured = nextConnection.configured
+        setConnection(nextConnection)
+        if (configured && !disconnected) void refresh()
       })
     }
-    const handleOnline = () => void refresh()
-    const handleOffline = () => setConnectionDown(true)
+    const handleOnline = () => {
+      networkChanged = true
+      disconnected = false
+      setNetworkOffline(false)
+      if (configured) void refresh()
+    }
+    const handleOffline = (event?: Event) => {
+      // A failed HTTP request is retryable. A disconnected network should
+      // wait for the next online/resume event instead of waking every 5 s.
+      if (event?.type !== "mpp:offline") {
+        networkChanged = true
+        disconnected = true
+        setNetworkOffline(true)
+      }
+      cancelRefresh()
+      setConnectionDown(true)
+    }
+    void platform.getNetworkStatus().then((connected) => {
+      if (active && !networkChanged && !connected) handleOffline()
+    }).catch(() => {})
+    readConnection()
+    const handleConnectionChange = () => {
+      cancelRefresh()
+      setAuth(null)
+      setCapabilities(null)
+      setConnectionDown(disconnected)
+      readConnection()
+    }
     const handleApiError = (event: Event) => {
       const status = (event as CustomEvent<{ status?: number }>).detail?.status
-      if (status === 401) setAuth((current) => current ? { ...current, authenticated: false } : current)
+      if (status === 401) expireAccess()
     }
-    const handleOfflineLibrary = (event: Event) => {
-      const detail = (event as CustomEvent<{ archiveCount?: number }>).detail
+    let statusVersion = 0
+    const handleOfflineLibrary = (event?: Event) => {
+      if (!platform.isNative) return
+      const version = ++statusVersion
+      if (event?.type === "mpp:offline-scope-change") setOfflineArchiveCount(null)
+      const detail = (event as CustomEvent<{ archiveCount?: number }> | undefined)?.detail
       if (typeof detail?.archiveCount === "number") setOfflineArchiveCount(detail.archiveCount)
-      else void platform.getOfflineSyncStatus().then((status) => setOfflineArchiveCount(status.archiveCount))
+      else void platform.getOfflineSyncStatus().then((status) => {
+        if (active && version === statusVersion) setOfflineArchiveCount(status.archiveCount)
+      }).catch(() => {
+        if (active && version === statusVersion) setOfflineArchiveCount(0)
+      })
     }
+    handleOfflineLibrary()
     window.addEventListener("online", handleOnline)
     window.addEventListener("offline", handleOffline)
     window.addEventListener("mpp:offline", handleOffline)
     window.addEventListener("mpp:api-error", handleApiError)
     window.addEventListener("mpp:capabilities-change", handleOnline)
     window.addEventListener("mpp:app-resume", handleOnline)
-    window.addEventListener("mpp:connection-change", handleOnline)
+    window.addEventListener("mpp:connection-change", handleConnectionChange)
+    window.addEventListener("mpp:offline-scope-change", handleOfflineLibrary)
     window.addEventListener("mpp:offline-sync-change", handleOfflineLibrary)
     window.addEventListener("mpp:offline-library-change", handleOfflineLibrary)
     return () => {
       active = false
+      cancelRefresh()
       window.removeEventListener("online", handleOnline)
       window.removeEventListener("offline", handleOffline)
       window.removeEventListener("mpp:offline", handleOffline)
       window.removeEventListener("mpp:api-error", handleApiError)
       window.removeEventListener("mpp:capabilities-change", handleOnline)
       window.removeEventListener("mpp:app-resume", handleOnline)
-      window.removeEventListener("mpp:connection-change", handleOnline)
+      window.removeEventListener("mpp:connection-change", handleConnectionChange)
+      window.removeEventListener("mpp:offline-scope-change", handleOfflineLibrary)
       window.removeEventListener("mpp:offline-sync-change", handleOfflineLibrary)
       window.removeEventListener("mpp:offline-library-change", handleOfflineLibrary)
     }
-  }, [platform, refresh])
+  }, [cancelRefresh, expireAccess, platform, refresh])
 
   // The daemon can still be starting when the page loads (it takes several seconds):
   // keep retrying quietly instead of waiting for a click on 重新连接.
   useEffect(() => {
-    if (!connectionDown || !connection?.configured) return
+    if (networkOffline || !connectionDown || !connection?.configured) return
     let attempt = 0
     let timer = 0
     const retry = () => {
@@ -111,23 +189,19 @@ export function AppAccessBoundary({ children }: { children: ReactNode }) {
     }
     timer = window.setTimeout(retry, 1000)
     return () => window.clearTimeout(timer)
-  }, [connectionDown, connection?.configured, refresh])
-
-  const handleNativeConnected = async () => {
-    setConnection(await platform.getConnection())
-    setEditingConnection(false)
-    await refresh()
-  }
+  }, [networkOffline, connectionDown, connection?.configured, refresh])
 
   const unlock = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     setUnlocking(true)
     setUnlockError(null)
     try {
+      cancelRefresh()
       const nextAuth = await api.auth.unlock(unlockToken)
       const nextCapabilities = await api.capabilities()
       setAuth(nextAuth)
       setCapabilities(platform.applyCapabilities(nextCapabilities))
+      setConnectionDown(false)
       setUnlockToken("")
     } catch (error) {
       setUnlockError(error instanceof Error ? error.message : String(error))
@@ -136,51 +210,52 @@ export function AppAccessBoundary({ children }: { children: ReactNode }) {
     }
   }
 
-  if (!connection) {
+  const hasLocalLibrary = platform.isNative && (offlineArchiveCount ?? 0) > 0
+  const authExpired = auth?.authenticated === false
+  const online = Boolean(!connectionDown && auth?.authenticated && capabilities)
+  const checking = !connectionDown && !authExpired && !online
+  if (connection && platform.isNative && (!connection.configured || editingConnection || (authExpired && offlineArchiveCount === 0))) {
     return (
       <AppShell activePage={route.page} runtimeControls={false}>
-        <LoadingState title="正在准备 MPP" className="h-full" />
+        <NativeConnectionScreen
+          serverUrl={connection.serverUrl}
+          onConnected={() => setEditingConnection(false)}
+          onCancel={editingConnection ? () => setEditingConnection(false) : undefined}
+        />
       </AppShell>
     )
   }
 
-  if (platform.isNative && (!connection.configured || editingConnection || (auth && !auth.authenticated && offlineArchiveCount === 0))) {
+  // Keep the reader mounted as a local page is refreshed from the server.
+  if (connection?.configured && (online || hasLocalLibrary)) {
+    return (
+      <AppAccessContext.Provider value={{
+        auth: auth ?? { required: true, authenticated: false, mode: "remote" },
+        capabilities: online && capabilities ? capabilities : OFFLINE_CAPABILITIES,
+        refresh, online, authExpired, checkingConnection: checking,
+        editConnection: () => setEditingConnection(true),
+      }}>
+        {children}
+      </AppAccessContext.Provider>
+    )
+  }
+
+  if (!connection || offlineArchiveCount === null || checking) {
     return (
       <AppShell activePage={route.page} runtimeControls={false}>
-        <NativeConnectionScreen serverUrl={connection.serverUrl} onConnected={handleNativeConnected} />
+        {route.page === "files"
+          ? <LibraryLoading title="正在读取文件" />
+          : <LoadingState title="正在连接 MPP 服务" className="h-full" />}
       </AppShell>
     )
   }
 
   if (connectionDown) {
-    if (platform.isNative && offlineArchiveCount > 0) {
-      return (
-        <AppAccessContext.Provider value={{
-          auth: auth ?? { required: true, authenticated: true, mode: "remote" },
-          capabilities: OFFLINE_CAPABILITIES,
-          refresh,
-          online: false,
-          authExpired: Boolean(auth && !auth.authenticated),
-        }}>
-          <div className="relative h-full">
-            <div className="pointer-events-none absolute inset-x-0 top-0 z-50 flex justify-center px-3 pt-[max(0.5rem,env(safe-area-inset-top))]">
-              <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-amber-500/30 bg-background/95 px-3 py-1.5 text-xs shadow-sm backdrop-blur">
-                <span>{auth && !auth.authenticated ? "访问令牌已失效，正在使用离线资料" : "离线资料模式"}</span>
-                <Button className="h-7 rounded-full px-2.5 text-xs" variant="outline" onClick={() => setEditingConnection(true)}>
-                  连接设置
-                </Button>
-              </div>
-            </div>
-            {children}
-          </div>
-        </AppAccessContext.Provider>
-      )
-    }
     return (
       <AppShell activePage={route.page} runtimeControls={false}>
         <OfflineState
           title="当前处于离线状态"
-          description="正在自动重试连接；后端刚启动时通常几秒内就会连上。连接恢复后即可读取归档和操作任务。"
+          description="正在自动重试。连接恢复后即可读取归档和操作任务。"
           action={(
             <div className="flex gap-2">
               <Button className="h-11" variant="outline" onClick={() => void refresh()}>重新连接</Button>
@@ -195,32 +270,7 @@ export function AppAccessBoundary({ children }: { children: ReactNode }) {
     )
   }
 
-  if (!auth || !capabilities) {
-    return (
-      <AppShell activePage={route.page} runtimeControls={false}>
-        <LoadingState title="正在连接 MPP 服务" className="h-full" />
-      </AppShell>
-    )
-  }
-
-  if (!auth.authenticated) {
-    if (platform.isNative && offlineArchiveCount > 0) {
-      return (
-        <AppAccessContext.Provider value={{ auth, capabilities: OFFLINE_CAPABILITIES, refresh, online: false, authExpired: true }}>
-          <div className="relative h-full">
-            <div className="pointer-events-none absolute inset-x-0 top-0 z-50 flex justify-center px-3 pt-[max(0.5rem,env(safe-area-inset-top))]">
-              <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-amber-500/30 bg-background/95 px-3 py-1.5 text-xs shadow-sm backdrop-blur">
-                <span>访问令牌已失效，正在使用离线资料</span>
-                <Button className="h-7 rounded-full px-2.5 text-xs" variant="outline" onClick={() => setEditingConnection(true)}>
-                  连接设置
-                </Button>
-              </div>
-            </div>
-            {children}
-          </div>
-        </AppAccessContext.Provider>
-      )
-    }
+  if (authExpired) {
     return (
       <AppShell activePage={route.page} runtimeControls={false}>
         <UnauthorizedState
@@ -250,9 +300,5 @@ export function AppAccessBoundary({ children }: { children: ReactNode }) {
     )
   }
 
-  return (
-    <AppAccessContext.Provider value={{ auth, capabilities, refresh, online: true, authExpired: false }}>
-      {children}
-    </AppAccessContext.Provider>
-  )
+  return null
 }

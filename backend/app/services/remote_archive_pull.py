@@ -49,7 +49,7 @@ from app.core.library_sync import (
     replica_folder_id,
     write_member,
 )
-from app.core.network import httpx_client_kwargs
+from app.core.network import remote_httpx_client_kwargs
 from app.core.paths import ACTIVE_STATUSES, archive_directory, get_workspace_paths
 from app.core.settings import RuntimeSettings, get_runtime_settings
 from app.core.workspace_lifecycle import run_in_thread, uses_workspace
@@ -595,7 +595,7 @@ class RemoteArchivePullService:
                 headers=headers,
                 follow_redirects=False,
                 timeout=httpx.Timeout(60, connect=15),
-                **httpx_client_kwargs(server),
+                **await run_in_thread(remote_httpx_client_kwargs, server),
             ) as client:
                 status = RemoteStatus.model_validate(
                     await self._json(client, f"{server}/api/sync/status")

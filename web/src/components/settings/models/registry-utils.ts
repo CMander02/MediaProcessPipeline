@@ -250,6 +250,7 @@ export function createProvider(type: string, existing: ProviderConfig[]): Provid
       models: [
         providerModel("siliconflow", "FunAudioLLM/SenseVoiceSmall", "asr"),
         providerModel("siliconflow", "TeleAI/TeleSpeechASR", "asr"),
+        providerModel("siliconflow", "Qwen/Qwen3-ASR-1.7B", "asr"),
         providerModel("siliconflow", "BAAI/bge-reranker-v2-m3", "rerank"),
       ].filter(Boolean) as ProviderModelRecord[],
     })

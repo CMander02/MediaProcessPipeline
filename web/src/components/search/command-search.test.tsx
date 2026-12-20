@@ -6,11 +6,15 @@ import { CommandSearch } from "@/components/search/command-search"
 import { closeSearch, openSearch } from "@/lib/search-store"
 
 const mocks = vi.hoisted(() => ({
+  online: true,
+  localPage: vi.fn(),
   page: vi.fn(),
   searchTranscripts: vi.fn(),
   navigate: vi.fn(),
   openComposer: vi.fn(),
 }))
+vi.mock("@/hooks/use-app-access-context", () => ({ useOnline: () => mocks.online }))
+vi.mock("@/repositories/archive-repository", () => ({ createArchiveRepository: () => ({ listPage: mocks.localPage }) }))
 vi.mock("@/lib/api", () => ({
   api: { archives: { page: mocks.page }, searchTranscripts: mocks.searchTranscripts },
 }))
@@ -21,6 +25,7 @@ const archivePath = "D:\\lib\\Building Anthropic"
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.online = true
   Element.prototype.scrollIntoView = vi.fn()
   mocks.page.mockResolvedValue({
     archives: [{ path: archivePath, title: "Building Anthropic", date: "2026-09-24", metadata: {} }],
@@ -42,6 +47,22 @@ afterEach(() => {
 })
 
 describe("global search", () => {
+  it("searches local titles without transcript or server requests during startup", async () => {
+    mocks.online = false
+    mocks.localPage.mockResolvedValue({ archives: [{ path: "offline://demo", title: "雨水回用", date: "2026-11-20", metadata: {} }] })
+    render(<CommandSearch />)
+    act(() => openSearch())
+    const input = await screen.findByPlaceholderText("搜索本机文件标题")
+    fireEvent.change(input, { target: { value: "雨水" } })
+    await screen.findByRole("group", { name: "标题" })
+    expect(mocks.localPage).toHaveBeenCalledWith(expect.objectContaining({ search: "雨水" }), true)
+    expect(mocks.page).not.toHaveBeenCalled()
+    expect(mocks.searchTranscripts).not.toHaveBeenCalled()
+    expect(screen.queryByText("新建处理")).toBeNull()
+    fireEvent.keyDown(input, { key: "Enter" })
+    expect(mocks.navigate).toHaveBeenCalledWith(expect.stringContaining(encodeURIComponent("offline://demo")))
+  })
+
   it("opens with Ctrl+K and finds titles and transcript lines", async () => {
     render(<CommandSearch />)
     fireEvent.keyDown(window, { key: "k", ctrlKey: true })

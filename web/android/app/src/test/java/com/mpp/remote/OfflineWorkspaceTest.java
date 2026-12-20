@@ -91,12 +91,14 @@ public class OfflineWorkspaceTest {
                         + ",\"archive\":{\"title\":\"" + current + "\",\"path\":\"/archive\"}}]";
                 body = "{\"workspace_id\":\"" + current + "\",\"changes\":" + changes
                     + ",\"next_cursor\":" + revision + ",\"has_more\":false}";
-            } else if (path.endsWith("summary.md")) {
+            } else if (path.endsWith("summary.md") || path.endsWith("thumbnail.jpg")) {
                 body = current;
             } else {
                 JSObject file = new JSObject().put("relative_path", "summary.md").put("sha256", checksum(current))
                     .put("size", current.getBytes(StandardCharsets.UTF_8).length).put("mime", "text/markdown");
-                body = new JSObject().put("workspace_id", current).put("files", new org.json.JSONArray().put(file)).toString();
+                JSObject cover = new JSObject().put("relative_path", "thumbnail.jpg").put("sha256", checksum(current))
+                    .put("size", current.getBytes(StandardCharsets.UTF_8).length).put("mime", "image/jpeg");
+                body = new JSObject().put("workspace_id", current).put("files", new org.json.JSONArray().put(file).put(cover)).toString();
             }
             byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
             socket.getOutputStream().write(("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + bytes.length + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.UTF_8));
@@ -134,6 +136,33 @@ public class OfflineWorkspaceTest {
         plugin.listArchives(archives);
         assertEquals("/资料/A", archives.result().getJSONArray("archives").getJSONObject(0).getString("title"));
         assertEquals(legacyContent, new String(Files.readAllBytes(legacy.toPath()), StandardCharsets.UTF_8));
+    }
+
+    @Test public void previewReadsOnlyRequestedCoversAndOpeningARecordStillGetsAllFiles() throws Exception {
+        String library = "/资料/A";
+        select(url, library);
+        sync(url, library);
+        Call preview = new Call(new JSObject().put("serverUrl", url).put("workspaceId", library).put("previewOnly", true));
+        plugin.listArchives(preview);
+        org.json.JSONObject item = preview.result().getJSONArray("archives").getJSONObject(0);
+        assertEquals(ID, item.getString("archive_id"));
+        assertEquals("offline://" + ID, item.getString("path"));
+        assertEquals("/archive", item.getString("server_path"));
+        assertEquals(0, item.getJSONArray("offline_files").length());
+        Call empty = call(url, library);
+        plugin.getCovers(empty);
+        assertEquals(0, empty.result().getJSONObject("covers").length());
+        Call covers = new Call(new JSObject().put("serverUrl", url).put("workspaceId", library)
+            .put("archiveIds", new org.json.JSONArray().put(ID).put("unknown")));
+        plugin.getCovers(covers);
+        org.json.JSONObject files = covers.result().getJSONObject("covers");
+        assertEquals(1, files.length());
+        assertEquals(1, files.getJSONArray(ID).length());
+        assertEquals("thumbnail.jpg", files.getJSONArray(ID).getJSONObject(0).getString("relative_path"));
+        Call detail = new Call(new JSObject().put("serverUrl", url).put("workspaceId", library).put("archiveId", ID));
+        plugin.getArchive(detail);
+        assertEquals(2, detail.result().getJSONObject("archive").getJSONArray("offline_files").length());
+        assertEquals(library, text(library));
     }
 
     @Test public void rejectsStaleReadsAndDoesNotCommitDelayedSyncAfterSwitch() throws Exception {

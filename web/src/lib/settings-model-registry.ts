@@ -114,6 +114,13 @@ export const MODEL_REGISTRY: ModelRegistryEntry[] = [
     stages: ["asr"],
   },
   {
+    value: "Qwen/Qwen3-ASR-1.7B",
+    label: "Qwen3-ASR 1.7B（云端）",
+    provider: "siliconflow",
+    capabilities: ["asr"],
+    stages: ["asr"],
+  },
+  {
     value: "TeleAI/TeleSpeechASR",
     label: "TeleSpeechASR",
     provider: "siliconflow",

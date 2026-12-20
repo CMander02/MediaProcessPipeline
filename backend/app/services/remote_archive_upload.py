@@ -31,7 +31,7 @@ from app.core.library_sync import (
     replica_folder_id,
 )
 from app.core.logging_setup import log_event
-from app.core.network import httpx_client_kwargs
+from app.core.network import remote_httpx_client_kwargs
 from app.core.paths import get_workspace_paths
 from app.core.settings import RuntimeSettings, get_runtime_settings
 from app.core.workspace_lifecycle import run_in_thread, uses_workspace
@@ -337,7 +337,10 @@ class RemoteArchiveUploadService:
         server_url = _normalized_server_url(settings.remote_server_url)
         data_root = Path(settings.data_root).resolve()
         store = self._store_getter()
-        pending = self._pending_archive(store, data_root, server_url, task_id, exclude or set())
+        # The idle pass can walk every page of completed tasks and check files on disk.
+        pending = await run_in_thread(
+            self._pending_archive, store, data_root, server_url, task_id, exclude or set()
+        )
         if pending:
             await self._check_server_health(server_url)
         elif task_id is not None or await run_in_thread(_library_revision) == 0:
@@ -347,7 +350,7 @@ class RemoteArchiveUploadService:
             headers=self._headers(settings),
             timeout=httpx.Timeout(60, connect=15),
             follow_redirects=False,
-            **httpx_client_kwargs(server_url),
+            **await run_in_thread(remote_httpx_client_kwargs, server_url),
         ) as client:
             response = await client.get(f"{server_url}/api/sync/status")
             workspace = None
@@ -455,7 +458,7 @@ class RemoteArchiveUploadService:
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(15.0, connect=10.0),
             follow_redirects=False,
-            **httpx_client_kwargs(server_url),
+            **await run_in_thread(remote_httpx_client_kwargs, server_url),
         ) as client:
             response = await client.get(f"{server_url}/health")
         response.raise_for_status()
@@ -522,7 +525,7 @@ class RemoteArchiveUploadService:
                 headers=headers,
                 timeout=httpx.Timeout(3600.0, connect=30.0),
                 follow_redirects=False,
-                **httpx_client_kwargs(server_url),
+                **await run_in_thread(remote_httpx_client_kwargs, server_url),
             ) as client:
                 with zip_path.open("rb") as archive:
                     response = await client.post(

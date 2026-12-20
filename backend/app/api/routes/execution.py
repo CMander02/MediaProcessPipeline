@@ -36,6 +36,11 @@ class Poll(BaseModel):
     compute_capabilities: dict[str, Any] | None = None
     state: WorkerState | None = None
     capacity: bool = False
+    # Absent on older workers. An empty list means a busy local worker can
+    # download a URL but has not yet accepted any remote attempts.
+    prefetch_attempts: list[str] | None = Field(
+        default=None, max_length=execution.MAX_PREFETCH_DOWNLOADS
+    )
 
 
 @router.post("/poll")
@@ -47,8 +52,15 @@ async def poll(body: Poll, request: Request):
             raise HTTPException(401, "Worker registration requires a valid server Bearer token")
     state = body.state.model_dump(mode="json") if body.state is not None else None
     try:
-        result = execution.poll(body.worker_id, state, body.capacity, worker_name=body.worker_name,
-                                platform=body.platform, compute_capabilities=body.compute_capabilities)
+        result = execution.poll(
+            body.worker_id,
+            state,
+            body.capacity,
+            worker_name=body.worker_name,
+            platform=body.platform,
+            compute_capabilities=body.compute_capabilities,
+            prefetch_attempts=body.prefetch_attempts,
+        )
     except (ValueError, KeyError) as exc:
         raise HTTPException(400, str(exc)) from exc
     if state and result.get("command") != "cancel":

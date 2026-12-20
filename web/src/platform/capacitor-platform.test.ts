@@ -53,6 +53,7 @@ beforeEach(() => {
   m.workspace = "/workspace/A"
   m.preferences.clear(); m.libraries.clear()
   m.preferences.set("mpp_server_url", serverA)
+  m.preferences.set("mpp_offline_workspaces", JSON.stringify({ [serverA]: "/workspace/A" }))
   m.libraries.set(m.key(scopeA), { cursor: 900, archiveCount: 2 })
   m.api.sync.status.mockImplementation(async () => ({ workspace_id: m.workspace }))
   m.api.health.mockResolvedValue({ version: "test" })
@@ -104,12 +105,34 @@ it("rejects a late native read and drops old progress after the server changes",
   window.removeEventListener("mpp:offline-sync-change", progress)
 })
 
-it("reopens only the saved workspace when starting offline", async () => {
-  m.preferences.set("mpp_offline_workspaces", JSON.stringify({ [serverA]: "/workspace/A" }))
-  m.api.sync.status.mockRejectedValue(new Error("offline"))
+it("opens only the saved workspace without making any server requests on boot", async () => {
   const client = await platform()
   expect(m.offline.selectWorkspace).toHaveBeenCalledWith(scopeA)
   expect(await client.getOfflineSyncStatus()).toMatchObject({ cursor: 900 })
+  expect(m.api.sync.status).not.toHaveBeenCalled()
+  expect(m.api.auth.status).not.toHaveBeenCalled()
+})
+
+it("keeps another server's cache hidden until this server confirms its workspace", async () => {
+  m.preferences.set("mpp_offline_workspaces", JSON.stringify({ [serverB]: "/workspace/A" }))
+  const client = await platform()
+  expect(await client.getOfflineSyncStatus()).toMatchObject({ workspaceId: "", archiveCount: 0 })
+  expect(m.api.sync.status).not.toHaveBeenCalled()
+  await client.syncOfflineArchives()
+  expect(m.offline.sync).toHaveBeenCalledWith({ ...scopeA, token: "token" })
+})
+
+it("shares the in-flight workspace lookup and drops its result after disconnect", async () => {
+  const client = await platform()
+  let finish!: (value: { workspace_id: string }) => void
+  m.api.sync.status.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+  const calls = Promise.allSettled([client.syncOfflineArchives(), client.syncOfflineArchives()])
+  expect(m.api.sync.status).toHaveBeenCalledTimes(1)
+  await client.clearConnection()
+  finish({ workspace_id: "/workspace/late" })
+  expect((await calls).map((result) => result.status)).toEqual(["rejected", "rejected"])
+  expect(m.offline.sync).not.toHaveBeenCalled()
+  expect(await client.getOfflineSyncStatus()).toMatchObject({ serverUrl: "", workspaceId: "" })
 })
 
 it("refreshes a pending status observer after switching instead of returning the old library count", async () => {

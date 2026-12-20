@@ -170,6 +170,43 @@ export function VocalSeparationControls({
   )
 }
 
+function VadPath({ settings, updateSetting, saving, saved }: SharedSettingsProps) {
+  return (
+    <PathPickerRow
+      label="VAD 模型"
+      settingKey="sherpa_vad_model_path"
+      value={String(settings.sherpa_vad_model_path ?? "")}
+      onSave={updateSetting}
+      saving={saving}
+      saved={saved}
+      placeholder="silero_vad.onnx"
+      title="选择 Silero VAD ONNX 模型"
+      pickerLabel="选择文件"
+    />
+  )
+}
+
+function AlignerControls({ settings, updateSetting, saving, saved }: SharedSettingsProps) {
+  return (
+    <>
+      <PathPickerRow
+        label="对齐模型"
+        settingKey="qwen3_aligner_model_path"
+        value={String(settings.qwen3_aligner_model_path ?? "")}
+        onSave={updateSetting}
+        saving={saving}
+        saved={saved}
+        placeholder="Qwen3-ForcedAligner-0.6B 本地目录"
+        title="选择 Qwen3 ForcedAligner 模型目录"
+        pickerLabel="选择文件夹"
+      />
+      <DeviceSettingRow component="torch" label="对齐设备"
+        value={String(settings.aligner_device ?? "auto")}
+        onChange={(value) => updateSetting("aligner_device", value)} />
+    </>
+  )
+}
+
 export function AsrSettingsControls({
   settings,
   updateSetting,
@@ -290,15 +327,55 @@ export function AsrSettingsControls({
               placeholder="填写服务商提供的密钥" onSave={updateSetting} saving={saving} saved={saved} />
             <p className="text-xs leading-5 text-muted-foreground">
               需要识别时，音频将分段上传到 {provider === "groq" ? "Groq" : "硅基流动"}。
-              {provider === "groq" ? "默认每段 5 分钟，使用接口返回的时间戳。" : "默认每段 30 秒。接口只返回文字时，按分段标记时间。"}
+              {provider === "groq" ? "默认每段 5 分钟，使用接口返回的时间戳。" : "默认每段最多 30 秒。分段越长，上传次数越少。接口只返回文字时，每段只有一个时间范围。"}
               遇到限流会自动重试。失败后从断点继续可复用已识别的片段。
             </p>
+            {provider === "siliconflow" && (
+              <>
+                <NumberSettingRow label="最大分段（秒）" settingKey="siliconflow_asr_max_chunk_sec"
+                  fallback={30} {...{ settings, updateSetting, saving, saved }} />
+                <SelectSettingRow label="上传切分" value={settings.siliconflow_asr_chunk_strategy ?? "ffmpeg"}
+                  onChange={(value) => updateSetting("siliconflow_asr_chunk_strategy", value)}>
+                  <option value="ffmpeg">固定时长</option>
+                  <option value="auto">优先按停顿切分</option>
+                  <option value="vad">只上传语音段</option>
+                </SelectSettingRow>
+                {settings.siliconflow_asr_chunk_strategy && settings.siliconflow_asr_chunk_strategy !== "ffmpeg" && (
+                  <>
+                    <VadPath {...{ settings, updateSetting, saving, saved }} />
+                    <p className="text-xs leading-5 text-muted-foreground">
+                      {settings.siliconflow_asr_chunk_strategy === "auto"
+                        ? "使用本地 VAD 查找停顿，保留完整音频。模型不可用时按固定时长切分。"
+                        : "本地 VAD 会跳过静音，可能增加上传次数或漏掉较轻的声音。"}
+                    </p>
+                  </>
+                )}
+                <SelectSettingRow label="字幕时间" value={settings.siliconflow_asr_timestamp_mode ?? "auto"}
+                  onChange={(value) => updateSetting("siliconflow_asr_timestamp_mode", value)}>
+                  <option value="auto">优先使用接口时间，否则按上传片段</option>
+                  <option value="qwen_forced">本地 Qwen3 强制对齐</option>
+                </SelectSettingRow>
+                {settings.siliconflow_asr_timestamp_mode === "qwen_forced" && (
+                  <>
+                    <AlignerControls {...{ settings, updateSetting, saving, saved }} />
+                    <SettingRow label="对齐语言" settingKey="siliconflow_asr_language"
+                      value={settings.siliconflow_asr_language ?? ""} placeholder="如 zh、en、ja"
+                      onSave={updateSetting} saving={saving} saved={saved} />
+                    <p className="text-xs leading-5 text-muted-foreground">
+                      识别后在执行电脑上加载对齐模型，每段最多 300 秒。纯 API 任务使用固定时长，跳过本地对齐。
+                    </p>
+                  </>
+                )}
+              </>
+            )}
             <AdvancedSettings>
               <SettingRow label="API 地址" settingKey={provider + "_api_base"}
                 value={String(registered?.api_base ?? settings[provider + "_api_base"] ?? "")}
                 onSave={updateSetting} saving={saving} saved={saved} />
-              <NumberSettingRow label="最大分段（秒）" settingKey={provider + "_asr_max_chunk_sec"}
-                fallback={provider === "groq" ? 300 : 30} {...{ settings, updateSetting, saving, saved }} />
+              {provider === "groq" && (
+                <NumberSettingRow label="最大分段（秒）" settingKey="groq_asr_max_chunk_sec"
+                  fallback={300} {...{ settings, updateSetting, saving, saved }} />
+              )}
               <NumberSettingRow label="超时（秒）" settingKey={provider + "_asr_timeout_sec"}
                 fallback={120} {...{ settings, updateSetting, saving, saved }} />
             </AdvancedSettings>
@@ -321,31 +398,8 @@ export function AsrSettingsControls({
               <option value="vad">VAD 分段时间戳</option>
               <option value="qwen_forced">Qwen3 ForcedAligner</option>
             </SelectSettingRow>
-            <PathPickerRow
-              label="VAD 模型"
-              settingKey="sherpa_vad_model_path"
-              value={String(settings.sherpa_vad_model_path ?? "")}
-              onSave={updateSetting}
-              saving={saving}
-              saved={saved}
-              placeholder="silero_vad.onnx"
-              title="选择 Silero VAD ONNX 模型"
-              pickerLabel="选择文件"
-            />
-            <PathPickerRow
-              label="对齐模型"
-              settingKey="qwen3_aligner_model_path"
-              value={String(settings.qwen3_aligner_model_path ?? "")}
-              onSave={updateSetting}
-              saving={saving}
-              saved={saved}
-              placeholder="Qwen3-ForcedAligner-0.6B 本地目录"
-              title="选择 Qwen3 ForcedAligner 模型目录"
-              pickerLabel="选择文件夹"
-            />
-            <DeviceSettingRow component="torch" label="对齐设备"
-              value={String(settings.aligner_device ?? "auto")}
-              onChange={(value) => updateSetting("aligner_device", value)} />
+            <VadPath {...{ settings, updateSetting, saving, saved }} />
+            <AlignerControls {...{ settings, updateSetting, saving, saved }} />
             <AdvancedSettings>
               <SelectSettingRow
                 label="切分策略"

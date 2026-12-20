@@ -6,6 +6,7 @@
  */
 import { useSyncExternalStore } from "react"
 
+import { useOnline } from "@/hooks/use-app-access-context"
 import { api, subscribeAllEvents, type Task } from "@/lib/api"
 
 interface ActiveTasksSnapshot {
@@ -77,6 +78,8 @@ function subscribe(listener: () => void) {
       stopEvents = null
       if (pollTimer !== null) window.clearTimeout(pollTimer)
       pollTimer = null
+      if (nudgeTimer !== null) window.clearTimeout(nudgeTimer)
+      nudgeTimer = null
     }
   }
 }
@@ -85,6 +88,11 @@ function getSnapshot() {
   return snapshot
 }
 
+const empty: ActiveTasksSnapshot = { tasks: [], loaded: true }
+const getEmptySnapshot = () => empty
+const subscribeOffline = () => () => {}
+
 export function useActiveTasks(): ActiveTasksSnapshot {
-  return useSyncExternalStore(subscribe, getSnapshot)
+  const online = useOnline()
+  return useSyncExternalStore(online ? subscribe : subscribeOffline, online ? getSnapshot : getEmptySnapshot)
 }

@@ -521,24 +521,16 @@ def _default_provider_records(data: dict[str, Any]) -> list[dict[str, Any]]:
                 else {},
             ),
         )
-    _merge_provider_model(
-        siliconflow_models,
-        _provider_model_record(
-            "siliconflow",
-            data.get("siliconflow_asr_model"),
-            model_type="asr",
-            capabilities=["asr"],
-        ),
-    )
-    _merge_provider_model(
-        siliconflow_models,
-        _provider_model_record(
-            "siliconflow",
-            "TeleAI/TeleSpeechASR",
-            model_type="asr",
-            capabilities=["asr"],
-        ),
-    )
+    for model_id in (
+        data.get("siliconflow_asr_model"),
+        "FunAudioLLM/SenseVoiceSmall",
+        "TeleAI/TeleSpeechASR",
+        "Qwen/Qwen3-ASR-1.7B",
+    ):
+        _merge_provider_model(
+            siliconflow_models,
+            _provider_model_record("siliconflow", model_id, model_type="asr", capabilities=["asr"]),
+        )
     _merge_provider_model(
         siliconflow_models,
         _provider_model_record(

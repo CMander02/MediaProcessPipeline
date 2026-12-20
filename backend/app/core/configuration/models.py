@@ -142,6 +142,11 @@ class RuntimeSettings(BaseModel):
     # Qwen3-ASR GGUF, served by an ASR-owned llama.cpp process.
     llama_asr_model_path: str = ""
     llama_asr_mmproj_path: str = ""
+    # A nonempty draft opts in to an ASR-specific DFlash build. Text/VL keep
+    # using llama_cpp_binary_path. A separate GGML plugin is optional.
+    llama_asr_dflash_model_path: str = ""
+    llama_asr_dflash_binary_path: str = ""
+    llama_asr_dflash_backend_path: str = ""
     llama_asr_device: str = "auto"
     llama_asr_concurrency: int = Field(default=8, ge=1, le=16)
     llama_asr_max_new_tokens: int = Field(default=512, ge=128, le=4096)
@@ -190,6 +195,7 @@ class RuntimeSettings(BaseModel):
     siliconflow_asr_max_chunk_sec: float = Field(default=30, ge=1, le=3600)
     siliconflow_asr_timeout_sec: float = Field(default=120, ge=1, le=1800)
     siliconflow_asr_chunk_strategy: str = "ffmpeg"  # ffmpeg | vad | auto
+    siliconflow_asr_timestamp_mode: Literal["auto", "qwen_forced"] = "auto"
 
     # Speaker Diarization
     enable_diarization: bool = True

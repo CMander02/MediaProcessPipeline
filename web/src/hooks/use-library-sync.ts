@@ -17,7 +17,7 @@ export function useLibrarySync() {
     let running = false
     let again = false
     let timer = 0
-    const refresh = async () => {
+    const refresh = async (initial = false) => {
       if (disposed || document.visibilityState === "hidden") return
       if (running) { again = true; return }
       running = true
@@ -28,7 +28,8 @@ export function useLibrarySync() {
       } finally {
         running = false
         if (!disposed) {
-          window.dispatchEvent(new Event("mpp:library-refresh"))
+          // The visible page issues its own request on mount and on reconnect.
+          if (!initial) window.dispatchEvent(new Event("mpp:library-refresh"))
           if (platform.isNative) repository.triggerSync()
           if (again) { again = false; schedule() }
         }
@@ -46,7 +47,8 @@ export function useLibrarySync() {
     for (const event of events) window.addEventListener(event, schedule)
     document.addEventListener("visibilitychange", schedule)
     const interval = window.setInterval(() => void refresh(), 15_000)
-    schedule()
+    // Join any in-flight lookup from the directory subscriber in this render.
+    void refresh(true)
     return () => {
       disposed = true
       window.clearTimeout(timer)

@@ -99,9 +99,11 @@ export function NativeConnectionForm({
 export function NativeConnectionScreen({
   serverUrl,
   onConnected,
+  onCancel,
 }: {
   serverUrl?: string
   onConnected: (connection: ConnectionCheck) => void | Promise<void>
+  onCancel?: () => void
 }) {
   return (
     <div className="flex h-full items-center justify-center overflow-y-auto px-4 py-8">
@@ -112,11 +114,11 @@ export function NativeConnectionScreen({
           </div>
           <div>
             <CardTitle>连接 MPP 服务</CardTitle>
-            <p className="mt-1 text-sm leading-6 text-muted-foreground">验证服务地址和访问令牌后进入统一工作台。</p>
+            <p className="mt-1 text-sm leading-6 text-muted-foreground">连接后会记住这台服务器。已同步的资料可离线阅读。</p>
           </div>
         </CardHeader>
         <CardContent>
-          <NativeConnectionForm initialServerUrl={serverUrl} onConnected={onConnected} />
+          <NativeConnectionForm initialServerUrl={serverUrl} onConnected={onConnected} onCancel={onCancel} />
         </CardContent>
       </Card>
     </div>
@@ -131,7 +133,7 @@ export function NativeConnectionSettings() {
 
 function NativeConnectionSettingsContent() {
   const platform = usePlatform()
-  const { refresh, online, authExpired } = useAppAccess()
+  const { online, authExpired } = useAppAccess()
   const [serverUrl, setServerUrl] = useState("")
   const [editing, setEditing] = useState(false)
 
@@ -154,10 +156,9 @@ function NativeConnectionSettingsContent() {
             initialServerUrl={serverUrl}
             submitLabel="验证并更新"
             onCancel={() => setEditing(false)}
-            onConnected={async (connection) => {
+            onConnected={(connection) => {
               setServerUrl(connection.serverUrl)
               setEditing(false)
-              await refresh()
             }}
           />
         ) : (

@@ -1,19 +1,20 @@
 import { Capacitor } from "@capacitor/core"
 
 import { api } from "@/lib/api"
-import type { PlatformAdapter, OfflineArchiveRecord } from "@/platform"
+import type { PlatformAdapter, OfflineArchiveFile, OfflineArchiveRecord } from "@/platform"
 import type { ArchiveItem, ArchivePage, ArchiveQuery, OfflineFileDescriptor } from "@/repositories/archive-types"
 import { queryLocalArchives } from "@/lib/archive-query"
 import { archiveCacheScope } from "@/lib/archive-cache-scope"
 import { libraryDirectorySnapshot } from "@/hooks/use-library-directory"
 
 const OFFLINE_PREFIX = "offline://"
+const COVER_NAMES = ["thumbnail.jpg", "thumbnail.webp", "thumbnail.png", "cover.jpg", "cover.webp", "cover.png"]
 const activeSyncs = new Map<string, Promise<void>>()
 const offlineFileCache = new Map<string, Map<string, string>>()
 
 export interface ArchiveRepository {
   list(lite?: boolean): Promise<ArchiveItem[]>
-  listPage(query: ArchiveQuery): Promise<ArchivePage>
+  listPage(query: ArchiveQuery, localOnly?: boolean): Promise<ArchivePage>
   get(path: string): Promise<ArchiveItem | null>
   readFile(path: string): Promise<string>
   listFiles(archive: ArchiveItem, directory: string): OfflineFileDescriptor[]
@@ -35,7 +36,7 @@ export function resolveOfflineFileUrl(archivePath: string, relativePath: string)
 export function createArchiveRepository(platform: PlatformAdapter): ArchiveRepository {
   if (!platform.isNative) return createWebArchiveRepository()
 
-  const normalize = (record: OfflineArchiveRecord): ArchiveItem => {
+  const normalize = (record: OfflineArchiveRecord, previewOnly = false): ArchiveItem => {
     const directory = libraryDirectorySnapshot()
     const contentKey = directory.archive_keys?.[String(record.archive_id)] ?? (record as unknown as ArchiveItem).content_key
     const offlineFiles = (record.offline_files ?? []).map((file) => ({
@@ -44,11 +45,13 @@ export function createArchiveRepository(platform: PlatformAdapter): ArchiveRepos
       size: file.size,
       mime: file.mime,
     }))
-    offlineFileCache.set(
-      `${archiveCacheScope()}:${record.archive_id}`,
-      new Map(offlineFiles.map((file) => [file.relativePath, file.url])),
-    )
-    const thumbnailUrl = ["thumbnail.jpg", "thumbnail.webp", "thumbnail.png", "cover.jpg", "cover.webp", "cover.png"]
+    if (!previewOnly) {
+      offlineFileCache.set(
+        `${archiveCacheScope()}:${record.archive_id}`,
+        new Map(offlineFiles.map((file) => [file.relativePath, file.url])),
+      )
+    }
+    const thumbnailUrl = COVER_NAMES
       .map((candidate) => offlineFiles.find((file) => file.relativePath === candidate)?.url)
       .find(Boolean)
     return {
@@ -61,6 +64,7 @@ export function createArchiveRepository(platform: PlatformAdapter): ArchiveRepos
       server_path: typeof record.server_path === "string" ? record.server_path : undefined,
       offline: true,
       offlineFiles,
+      has_thumbnail: Boolean(thumbnailUrl),
       thumbnail_url: thumbnailUrl,
     }
   }
@@ -79,21 +83,36 @@ export function createArchiveRepository(platform: PlatformAdapter): ArchiveRepos
   }
 
   return {
-    async list() {
-      return (await platform.listOfflineArchives()).map(normalize)
+    async list(lite = false) {
+      return (await platform.listOfflineArchives(lite)).map((item) => normalize(item, lite))
     },
-    async listPage(query) {
+    async listPage(query, localOnly = false) {
       // The server includes queued/failed work and folder changes which are not
       // part of the downloaded archive cache. Use that catalog while connected.
       try {
-        if (await platform.getNetworkStatus()) return await api.archives.page(query)
+        if (!localOnly && await platform.getNetworkStatus()) return await api.archives.page(query)
       } catch {
         // Preserve offline browsing when the server cannot be reached.
       }
-      const directory = libraryDirectorySnapshot()
-      const items = (await platform.listOfflineArchives()).map(normalize).map((item) => ({ ...item,
-        folder_id: item.content_key ? directory.members?.[item.content_key] ?? null : item.folder_id }))
-      return { ...queryLocalArchives(items, query, directory.folders), workspace_id: "offline", revision: 0,
+      const scope = archiveCacheScope()
+      const records = await platform.listOfflineArchives(true)
+      const items = records.map((item) => normalize(item, true))
+      const page = queryLocalArchives(items, query, libraryDirectorySnapshot().folders)
+      const ids = page.archives.flatMap((item) => item.archive_id && !item.thumbnail_url ? [item.archive_id] : [])
+      if (ids.length && platform.getOfflineCovers) {
+        const covers: Record<string, OfflineArchiveFile[]> = await platform.getOfflineCovers(ids).catch(() => ({}))
+        for (const item of page.archives) {
+          const files = covers[item.archive_id ?? ""]
+          if (!files?.length) continue
+          const cover = COVER_NAMES.map((name) => files.find((file) => file.relative_path === name)).find(Boolean)
+          if (cover) {
+            item.thumbnail_url = Capacitor.convertFileSrc(cover.uri)
+            item.has_thumbnail = true
+          }
+        }
+      }
+      if (scope !== archiveCacheScope()) throw new Error("离线资料库已切换")
+      return { ...page, workspace_id: "offline", revision: 0,
         last_reconciled_at: null, indexing: false }
     },
     async get(path) {
@@ -135,12 +154,7 @@ export function createArchiveRepository(platform: PlatformAdapter): ArchiveRepos
     },
     thumbnailUrl(archive) {
       if (!archive.offline) return api.archives.thumbnailUrl(archive.path)
-      const candidates = ["thumbnail.jpg", "thumbnail.webp", "thumbnail.png", "cover.jpg", "cover.webp", "cover.png"]
-      for (const candidate of candidates) {
-        const url = archive.offlineFiles?.find((file) => file.relativePath === candidate)?.url
-        if (url) return url
-      }
-      return ""
+      return archive.thumbnail_url ?? ""
     },
     triggerSync,
   }

@@ -77,7 +77,7 @@ def test_runtime_settings_normalize_unified_and_legacy_values(field):
 async def test_capabilities_exposes_component_accelerators(monkeypatch):
     from app.api.routes import auth
 
-    monkeypatch.setattr(auth, "detect_compute_capabilities", lambda: MAC_METAL)
+    monkeypatch.setattr(auth, "detect_host_capabilities", lambda: MAC_METAL)
     app = FastAPI()
     app.include_router(auth.router, prefix="/api")
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
@@ -88,6 +88,31 @@ async def test_capabilities_exposes_component_accelerators(monkeypatch):
     assert capabilities["component_gpu_backends"]["llama_cpp"] == "metal"
     assert capabilities["component_gpu_backends"]["torch"] == "mps"
     assert capabilities["component_gpu_backends"]["sherpa_onnx"] is None
+
+
+@pytest.mark.asyncio
+async def test_mobile_capabilities_match_access_without_hardware_probe(monkeypatch):
+    from app.api.routes import auth
+
+    runtime = RuntimeSettings(api_token="synthetic-test")
+    monkeypatch.setattr(auth, "get_runtime_settings", lambda: runtime)
+    monkeypatch.setattr(
+        auth, "detect_host_capabilities", lambda: pytest.fail("unexpected device probe")
+    )
+    app = FastAPI()
+    app.include_router(auth.router, prefix="/api")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://localhost",
+    ) as client:
+        for token in ("wrong", "synthetic-test"):
+            headers = {"Authorization": f"Bearer {token}"}
+            status = (await client.get("/api/auth/status", headers=headers)).json()
+            caps = (
+                await client.get("/api/capabilities?include_compute=false", headers=headers)
+            ).json()
+            assert "compute_capabilities" not in caps
+            assert {key: caps[key] for key in status} == status
+            assert caps["required"] and caps["authenticated"] == (token == "synthetic-test")
 
 
 def test_forced_aligner_uses_mps_independently_of_llama_metal(monkeypatch, tmp_path):
@@ -112,7 +137,9 @@ def test_forced_aligner_uses_mps_independently_of_llama_metal(monkeypatch, tmp_p
 def test_sherpa_auto_cpu_without_cuda_provider(monkeypatch):
     from app.services.recognition import sherpa_runtime
 
-    monkeypatch.setattr(sherpa_runtime, "detect_compute_capabilities", lambda: ComputeCapabilities(cuda_available=True))
+    monkeypatch.setattr(
+        sherpa_runtime, "detect_host_capabilities", lambda: ComputeCapabilities(cuda_available=True)
+    )
     assert sherpa_runtime.SherpaRuntime._provider_candidates("auto") == ("cpu",)
     with pytest.raises(ValueError, match="sherpa_onnx"):
         sherpa_runtime.SherpaRuntime._provider_candidates("gpu")
@@ -142,7 +169,7 @@ def test_llama_explicit_cpu_does_not_probe_gpu_runtimes(monkeypatch):
     def unexpected_probe():
         pytest.fail("Explicit CPU inference must not probe GPU runtimes")
 
-    monkeypatch.setattr(local_llm_runtime, "detect_compute_capabilities", unexpected_probe)
+    monkeypatch.setattr(local_llm_runtime, "detect_host_capabilities", unexpected_probe)
     assert local_llm_runtime.LocalLlamaCppRuntime._device_args({"device": "cpu"}) == ["-ngl", "0"]
 
 
@@ -171,7 +198,9 @@ def test_probe_separates_hardware_and_runtime_support(monkeypatch, system, machi
 
     def run(args, **kwargs):
         if args[0] == "nvidia-smi":
-            return SimpleNamespace(returncode=0 if nvidia else 1, stdout="GPU 0" if nvidia else "")
+            return SimpleNamespace(
+                returncode=0 if nvidia else 1, stdout="0, 24576" if nvidia else "",
+            )
         return SimpleNamespace(returncode=0, stdout='["CPUExecutionProvider"]')
 
     monkeypatch.setattr(compute_device, "importlib", SimpleNamespace(import_module=import_module))
@@ -181,6 +210,7 @@ def test_probe_separates_hardware_and_runtime_support(monkeypatch, system, machi
     ))
     monkeypatch.setattr(compute_device, "platform", SimpleNamespace(system=lambda: system, machine=lambda: machine))
     monkeypatch.setattr(compute_device.subprocess, "run", run)
+    monkeypatch.setattr(compute_device, "_cuda_driver_device", lambda: (False, 0))
     snapshot = compute_device.detect_compute_capabilities()
     assert snapshot.cuda_available is nvidia
     assert snapshot.torch_cuda_available is False

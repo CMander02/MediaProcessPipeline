@@ -32,6 +32,75 @@ def _srt(segments: list[dict[str, object]]) -> str:
     )
 
 
+@pytest.mark.asyncio
+async def test_polish_uses_cli_transport_and_batch_size_with_legacy_local_setting(monkeypatch):
+    from app.core.settings import RuntimeSettings
+    from app.services.analysis import coding_plan_cli
+
+    settings = RuntimeSettings(
+        polish_provider="local",
+        local_llm_model_path="",
+        runtime_model_bindings={
+            "polish": {"provider_id": "codex-oauth", "model_id": "example", "capability": "llm"},
+        },
+        providers=[{
+            "id": "codex-oauth", "provider_type": "codex_oauth", "enabled": True,
+            "models": [{
+                "id": "codex-oauth:example", "model_id": "example", "enabled": True,
+                "model_type": "llm", "capabilities": ["llm"],
+            }],
+        }],
+        llm_polish_concurrency=1,
+    )
+    service = LLMService()
+    segments = [_srt_segment(i, f"cue-{i}。") for i in range(1, 31)]
+    batches = []
+
+    async def fake_cli(kind, *, model, prompt, **kwargs):
+        assert (kind, model) == ("codex_oauth", "example")
+        ids = {int(i) for i in re.findall(r"cue-(\d+)", prompt)}
+        batches.append(ids)
+        return json.dumps([s for s in segments if s["index"] in ids], ensure_ascii=False)
+
+    monkeypatch.setattr(llm_module, "get_runtime_settings", lambda: settings)
+    monkeypatch.setattr(coding_plan_cli, "call_coding_plan_cli", fake_cli)
+    monkeypatch.setattr(
+        llm_module, "_get_litellm_params", lambda **_: pytest.fail("wrong transport")
+    )
+
+    await service.polish(_srt(segments))
+    assert len(batches) == 2
+    assert max(map(len, batches)) == 24
+    assert set.union(*batches) == set(range(1, 31))
+
+    # Other callers can still explicitly request a local model that is absent.
+    await service._call("cue-1", provider_override="local", stage="polish")
+    assert batches[-1] == {1}
+
+
+def test_polish_separates_user_spellings_from_inferred_homophones():
+    from app.core.pipeline_steps.postprocess import _polish_context
+    from app.services.analysis.prompts.polish import get_polish_prompt
+
+    ctx = SimpleNamespace(
+        task=SimpleNamespace(options={"hotwords": ["青禾社区", " 林工 ", "林工"]}),
+        metadata=SimpleNamespace(extra={}),
+        analysis={"language": "zh", "proper_nouns": ["清河社区", "青禾社区", "临工"]},
+        source_context=None,
+    )
+    context = _polish_context(ctx)
+    assert context["proper_nouns"] == ["青禾社区", "林工", "清河社区", "临工"]
+    assert context["user_hotwords"] == ["青禾社区", "林工"]
+    assert "user_hotwords" not in ctx.analysis
+    prompt = get_polish_prompt("临工到清河社区检查", **context)
+    assert "自动提取的候选词: 清河社区, 临工" in prompt
+    assert "用户提供的热词（仅作拼写依据）: 青禾社区, 林工" in prompt
+
+    ctx.task.options = {}
+    assert "user_hotwords" not in _polish_context(ctx)
+    assert "用户提供的热词" not in get_polish_prompt("原话", proper_nouns=["临工"])
+
+
 @pytest.mark.parametrize("suffix, needs_retry", [
     ("、甲、乙、丙", True),
     (" GPT4.5 self.warming", True),

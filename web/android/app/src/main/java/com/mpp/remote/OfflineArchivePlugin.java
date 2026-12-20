@@ -7,6 +7,7 @@ import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 import android.net.Uri;
+import android.text.TextUtils;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -32,8 +33,11 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
@@ -143,10 +147,22 @@ public class OfflineArchivePlugin extends Plugin {
         if (!requireScope(call)) return;
         try {
             JSObject result = new JSObject();
-            result.put("archives", database == null ? new JSArray() : database.listArchives());
+            result.put("archives", database == null ? new JSArray() : database.listArchives(call.getBoolean("previewOnly", false)));
             call.resolve(result);
         } catch (Exception error) {
             call.reject("读取离线资料库失败", error);
+        }
+    }
+
+    @PluginMethod
+    public synchronized void getCovers(PluginCall call) {
+        if (!requireScope(call)) return;
+        try {
+            JSArray ids = call.getArray("archiveIds", new JSArray());
+            JSObject covers = database == null ? new JSObject() : database.getCovers(ids);
+            call.resolve(new JSObject().put("covers", covers));
+        } catch (Exception error) {
+            call.reject("读取离线封面失败", error);
         }
     }
 
@@ -808,15 +824,35 @@ public class OfflineArchivePlugin extends Plugin {
             }
         }
 
-        synchronized JSArray listArchives() throws JSONException {
+        synchronized JSArray listArchives(boolean previewOnly) throws JSONException {
             JSArray archives = new JSArray();
+            // List views filter and paginate locally before requesting visible covers.
+            Map<String, JSArray> files = previewOnly ? Collections.emptyMap() : readFiles(null, false);
             try (Cursor cursor = getReadableDatabase().rawQuery(
                 "SELECT archive_id, json FROM archives ORDER BY revision DESC",
                 null
             )) {
-                while (cursor.moveToNext()) archives.put(archiveObject(cursor.getString(0), cursor.getString(1)));
+                while (cursor.moveToNext()) {
+                    String id = cursor.getString(0);
+                    JSObject archive = archiveObject(id, cursor.getString(1), files.get(id));
+                    if (previewOnly) archive.remove("analysis");
+                    archives.put(archive);
+                }
             }
             return archives;
+        }
+
+        synchronized JSObject getCovers(JSArray ids) throws JSONException {
+            JSObject covers = new JSObject();
+            // Stay under the SQLite parameter limit on older Android versions.
+            for (int start = 0; start < ids.length(); start += 500) {
+                String[] page = new String[Math.min(500, ids.length() - start)];
+                for (int i = 0; i < page.length; i++) page[i] = ids.getString(start + i);
+                for (Map.Entry<String, JSArray> entry : readFiles(page, true).entrySet()) {
+                    covers.put(entry.getKey(), entry.getValue());
+                }
+            }
+            return covers;
         }
 
         synchronized JSObject getArchive(String archiveId) throws JSONException {
@@ -824,35 +860,47 @@ public class OfflineArchivePlugin extends Plugin {
                 "SELECT json FROM archives WHERE archive_id = ?",
                 new String[]{archiveId}
             )) {
-                return cursor.moveToFirst() ? archiveObject(archiveId, cursor.getString(0)) : null;
+                if (!cursor.moveToFirst()) return null;
+                return archiveObject(archiveId, cursor.getString(0), readFiles(new String[]{archiveId}, false).get(archiveId));
             }
         }
 
-        private JSObject archiveObject(String archiveId, String json) throws JSONException {
+        private JSObject archiveObject(String archiveId, String json, JSArray files) throws JSONException {
             JSObject archive = JSObject.fromJSONObject(new JSONObject(json));
+            archive.put("archive_id", archiveId);
             archive.put("server_path", archive.optString("path", ""));
             archive.put("path", "offline://" + archiveId);
-            JSArray files = new JSArray();
-            try (Cursor cursor = getReadableDatabase().rawQuery(
-                "SELECT relative_path, sha256, size, mime FROM files WHERE archive_id = ? ORDER BY relative_path",
-                new String[]{archiveId}
-            )) {
+            archive.put("offline_files", files != null ? files : new JSArray());
+            return archive;
+        }
+
+        private Map<String, JSArray> readFiles(String[] ids, boolean coversOnly) throws JSONException {
+            String sql = "SELECT relative_path, sha256, size, mime, archive_id FROM files";
+            if (ids != null) {
+                sql += " WHERE archive_id IN (" + TextUtils.join(",", Collections.nCopies(ids.length, "?")) + ")";
+                if (coversOnly) {
+                    sql += " AND relative_path IN ('thumbnail.jpg','thumbnail.webp','thumbnail.png','cover.jpg','cover.webp','cover.png')";
+                }
+            }
+            Map<String, JSArray> files = new HashMap<>();
+            File root = archiveRoot();
+            try (Cursor cursor = getReadableDatabase().rawQuery(sql + " ORDER BY archive_id, relative_path", ids)) {
                 while (cursor.moveToNext()) {
+                    String archiveId = cursor.getString(4);
                     String relativePath = cursor.getString(0);
-                    File file = safeChild(archiveDirectory(archiveId), relativePath);
+                    File file = safeChild(new File(root, archiveId), relativePath);
                     JSObject entry = new JSObject();
                     entry.put("relative_path", relativePath);
                     entry.put("sha256", cursor.getString(1));
                     entry.put("size", cursor.getLong(2));
                     entry.put("mime", cursor.getString(3));
                     entry.put("uri", Uri.fromFile(file).toString());
-                    files.put(entry);
+                    files.computeIfAbsent(archiveId, ignored -> new JSArray()).put(entry);
                 }
             } catch (IOException error) {
                 throw new JSONException(error.getMessage());
             }
-            archive.put("offline_files", files);
-            return archive;
+            return files;
         }
 
         synchronized void applyChanges(List<PreparedChange> changes, long cursor) throws JSONException {

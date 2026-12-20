@@ -20,6 +20,16 @@ const task = (overrides: Partial<Task>): Task => ({
 } as Task)
 
 describe("task rows", () => {
+  it("distinguishes an active download from a downloaded task waiting to run", () => {
+    const downloading = task({ task_type: "pipeline", status: "processing", current_step: "download", completed_steps: [] })
+    const view = render(<ActivityTaskRow task={downloading} onOpen={() => {}} />)
+    expect(screen.getByText("下载媒体 · 17%")).toBeTruthy()
+    view.rerender(<ActivityTaskRow task={{ ...downloading, completed_steps: ["download"] }} onOpen={() => {}} />)
+    expect(screen.getByText("下载完成，等待处理")).toBeTruthy()
+    view.rerender(<ActivityTaskRow task={{ ...downloading, current_step: "transcribe", completed_steps: ["download"] }} onOpen={() => {}} />)
+    expect(screen.getByText("转录音频 · 17%")).toBeTruthy()
+  })
+
   it("shows where a paused task stopped, not when", () => {
     render(<ActivityTaskRow task={task({})} onOpen={() => {}} />)
     expect(screen.getByText("转录音频 · 17%")).toBeTruthy()

@@ -1,10 +1,12 @@
+import { lazy, Suspense } from "react"
 import { closeComposer, useComposerState } from "@/lib/composer-store"
 import { notifySuccess } from "@/lib/notify"
 import { openTask } from "@/lib/open-task"
 import { taskDisplayTitle } from "@/lib/task-display"
 import type { ImportSummary, Task } from "@/lib/api"
-import { SourceComposer } from "@/components/composer/source-composer"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+
+const SourceComposer = lazy(() => import("@/components/composer/source-composer").then((module) => ({ default: module.SourceComposer })))
 
 function announce(tasks: Task[], summary?: ImportSummary) {
   if (summary && (summary.reused > 0 || summary.active > 0)) {
@@ -42,7 +44,7 @@ export function ComposerDialog() {
           <DialogTitle className="text-lg">新建处理</DialogTitle>
           <DialogDescription className="sr-only">粘贴链接或添加音视频文件，然后开始处理</DialogDescription>
         </DialogHeader>
-        {open && (
+        {open && <Suspense fallback={<p role="status" className="p-4 text-sm">正在准备处理选项…</p>}>
           <SourceComposer
             mode="dialog"
             onCancel={closeComposer}
@@ -52,7 +54,7 @@ export function ComposerDialog() {
               announce(tasks, summary)
             }}
           />
-        )}
+        </Suspense>}
       </DialogContent>
     </Dialog>
   )

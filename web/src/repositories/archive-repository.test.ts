@@ -57,6 +57,34 @@ function nativePlatform(): PlatformAdapter {
 afterEach(() => vi.restoreAllMocks())
 
 describe("Android ArchiveRepository", () => {
+  it("looks up covers only for the visible page and keeps details out of the list", async () => {
+    const platform = nativePlatform()
+    const record = (await platform.listOfflineArchives())[0]
+    vi.mocked(platform.listOfflineArchives).mockResolvedValue(["a", "b", "c"].map((id) => ({
+      ...record, archive_id: id, title: id, path: "offline://" + id, offline_files: [],
+    })))
+    platform.getOfflineCovers = vi.fn().mockResolvedValue({ b: [record.offline_files![0]] })
+    const repository = createArchiveRepository(platform)
+    const page = await repository.listPage({ page: 2, page_size: 1, search: "", media: "all", source: "all", sort: "title_asc" }, true)
+    expect(platform.getOfflineCovers).toHaveBeenCalledExactlyOnceWith(["b"])
+    expect(platform.getOfflineArchive).not.toHaveBeenCalled()
+    expect(repository.thumbnailUrl(page.archives[0])).toContain("thumbnail.jpg")
+    expect(page.archives[0].offlineFiles).toEqual([])
+  })
+
+  it("reads only downloaded records before authentication even when Wi-Fi is available", async () => {
+    const platform = nativePlatform()
+    vi.mocked(platform.getNetworkStatus).mockResolvedValue(true)
+    const request = vi.spyOn(api.archives, "page")
+    const query = { page: 1, page_size: 12, search: "", source: "all", media: "all", sort: "created_desc" as const }
+    const page = await createArchiveRepository(platform).listPage(query, true)
+    expect(page.workspace_id).toBe("offline")
+    expect(page.archives[0].offline).toBe(true)
+    expect(platform.listOfflineArchives).toHaveBeenCalledWith(true)
+    expect(platform.getNetworkStatus).not.toHaveBeenCalled()
+    expect(request).not.toHaveBeenCalled()
+  })
+
   it("shows the live server catalog including work not downloaded to the phone", async () => {
     const platform = nativePlatform()
     vi.mocked(platform.getNetworkStatus).mockResolvedValue(true)
@@ -112,6 +140,8 @@ describe("Android ArchiveRepository", () => {
     expect(archive.server_path).toBe("D:\\MPP\\demo")
     expect(archive.thumbnail_url).toContain("thumbnail.jpg")
     expect(repository.listFiles(archive, "images")).toHaveLength(1)
+    expect(resolveOfflineFileUrl(archive.path, "images/00.jpg")).toContain("images/00.jpg")
+    await repository.list(true)
     expect(resolveOfflineFileUrl(archive.path, "images/00.jpg")).toContain("images/00.jpg")
     await expect(repository.readFile(`${archive.path}/summary.md`)).resolves.toBe("# 摘要")
   })

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -161,6 +162,28 @@ def test_external_changes_are_published_by_explicit_reconciliation(library):
     revision = service.current_revision()
     service.reconcile()
     assert service.current_revision() == revision
+
+
+def test_reconcile_tracks_same_size_edits_without_changing_the_manifest_format(library):
+    root, service = library
+    directory, identity = archive(root, "文件🎧")
+    summary = directory / "summary.md"
+    summary.write_bytes(b"first")
+    (directory / "not-a-file.md").mkdir()
+    (directory / "video.mp4").write_bytes(b"video")
+    revision = service.reconcile()
+    original = summary.stat()
+    summary.write_bytes(b"other")
+    os.utime(summary, ns=(original.st_atime_ns, original.st_mtime_ns + 2_000_000_000))
+
+    assert service.reconcile() == revision + 1
+    assert service.reconcile() == revision + 1
+    manifest = service.manifest(identity)
+    assert [entry["relative_path"] for entry in manifest["files"]] == [
+        "metadata.json", "summary.md"
+    ]
+    assert set(manifest["files"][1]) == {"relative_path", "size", "mime", "sha256"}
+    assert manifest["files"][1]["size"] == 5
 
 
 def test_manifest_only_visits_its_target(library, monkeypatch):

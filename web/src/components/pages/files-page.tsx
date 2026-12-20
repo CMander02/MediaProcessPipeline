@@ -49,7 +49,8 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { EmptyState, LoadingState } from "@/components/ui/page-state"
+import { EmptyState } from "@/components/ui/page-state"
+import { LibraryLoading } from "@/components/library/library-loading"
 import { useAppAccess } from "@/hooks/use-app-access-context"
 import { OfflineSyncStatus } from "@/components/offline-sync-status"
 import { usePlatform } from "@/platform/use-platform"
@@ -105,7 +106,7 @@ export function FilesPage({
   const folderScope = all ? {} : folderId ? { folder_id: folderId } : { unclassified: true, include_folders: true }
   const query = { page, page_size: pageSize, ...folderScope }
   const { archives, folders: pageFolders = EMPTY_FOLDERS, entries, total, archiveTotal = total, loading, error, indexing, lastReconciledAt, facets,
-    refresh, removeArchive } = useArchivePage({ ...query, ...archiveQueryFilters(filters) }, undefined, { prefetchAdjacent: true })
+    refresh, removeArchive } = useArchivePage({ ...query, ...archiveQueryFilters(filters) }, undefined, { prefetchAdjacent: !isPhone })
   const [checking, setChecking] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<{ title: string; path: string; taskId?: string; taskDelete?: boolean } | null>(null)
   const [retentionTarget, setRetentionTarget] = useState<{ title: string; path: string } | null>(null)
@@ -463,7 +464,7 @@ export function FilesPage({
   const filtered = hasActiveFilters(filters)
 
   if (loading && !retentionTarget && shown.length === 0 && pageFolders.length === 0) {
-    return <LoadingState title="正在加载文件" className="h-full" />
+    return <LibraryLoading />
   }
 
   return (

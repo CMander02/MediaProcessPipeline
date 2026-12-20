@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 import socket
 import subprocess
@@ -15,7 +16,7 @@ from typing import Any, BinaryIO
 
 import httpx
 
-from app.core.compute_device import detect_compute_capabilities, resolve_compute_device
+from app.core.compute_device import detect_host_capabilities, resolve_compute_device
 from app.core.logging_setup import log_event
 from app.core.paths import get_workspace_paths
 
@@ -116,6 +117,21 @@ class LocalLlamaCppRuntime:
             args.extend(["-b", str(batch), "-ub", str(ubatch)])
         if config.get("cache_ram") is not None:
             args.extend(["--cache-ram", str(config["cache_ram"])])
+        env = None
+        if draft := config.get("dflash_model_path"):
+            device = self._resolve_device(str(config.get("device") or "auto"))
+            args.extend([
+                "--spec-type", "draft-dflash", "-md", str(Path(draft).expanduser()),
+                "--spec-draft-ngl", "0" if device == "cpu" else "99",
+                "--spec-draft-n-max", "7", "--spec-draft-n-min", "0",
+            ])
+            if backend := config.get("ggml_backend_path"):
+                # Some custom builds ship the CUDA plugin separately. Keep its
+                # DLL search path local to this child, away from Torch and ASR peers.
+                plugin = Path(backend).expanduser().resolve()
+                env = os.environ.copy()
+                env["GGML_BACKEND_PATH"] = str(plugin)
+                env["PATH"] = str(plugin.parent) + os.pathsep + env.get("PATH", "")
         log_dir = get_workspace_paths().logs
         log_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
@@ -125,6 +141,7 @@ class LocalLlamaCppRuntime:
                   command=" ".join(args), parallel=parallel, log_path=self._log_path)
         self._process = subprocess.Popen(
             args,
+            env=env,
             stdout=self._log_file,
             stderr=subprocess.STDOUT,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -171,7 +188,7 @@ class LocalLlamaCppRuntime:
         return tuple(config.get(key) for key in (
             "binary_path", "model_path", "mmproj_path", "device", "ctx",
             "n_batch", "kv_unified", "n_gpu_layers", "parallel", "alias",
-            "cache_type", "cache_ram",
+            "cache_type", "cache_ram", "dflash_model_path", "ggml_backend_path",
         ))
 
     @staticmethod
@@ -189,7 +206,7 @@ class LocalLlamaCppRuntime:
     def _resolve_device(value: str) -> str:
         if value == "cpu":
             return "cpu"
-        return resolve_compute_device(value or "auto", "llama_cpp", detect_compute_capabilities())
+        return resolve_compute_device(value or "auto", "llama_cpp", detect_host_capabilities())
 
     @staticmethod
     def _device_args(config: dict[str, Any]) -> list[str]:

@@ -1,15 +1,18 @@
-import { useState } from "react"
+import { lazy, Suspense, useState } from "react"
 import { HugeiconsIcon } from "@hugeicons/react"
 import { CheckListIcon } from "@hugeicons/core-free-icons"
 
 import { cn } from "@/lib/utils"
 import { useActiveTasks } from "@/hooks/use-active-tasks"
-import { ActivityContent } from "@/components/activity/activity-content"
+import { useOnline } from "@/hooks/use-app-access-context"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
+
+const ActivityContent = lazy(() => import("@/components/activity/activity-content").then((module) => ({ default: module.ActivityContent })))
 
 /** Header button + side panel with everything that is running, waiting, paused or failed. */
 export function ActivityPanel() {
   const [open, setOpen] = useState(false)
+  const online = useOnline()
   const { tasks } = useActiveTasks()
   const running = tasks.filter((task) => task.status === "processing").length
   const count = tasks.length
@@ -18,6 +21,7 @@ export function ActivityPanel() {
     <>
       <button
         type="button"
+        disabled={!online}
         onClick={() => setOpen(true)}
         aria-label={count ? `活动：${count} 个任务` : "活动"}
         title="活动：进行中、排队、暂停和失败的任务"
@@ -45,7 +49,9 @@ export function ActivityPanel() {
             <SheetDescription>正在处理、排队、暂停和最近失败的任务</SheetDescription>
           </SheetHeader>
           <div className="min-h-0 flex-1 overflow-y-auto p-2">
-            {open && <ActivityContent onNavigate={() => setOpen(false)} />}
+            {open && online && <Suspense fallback={<p role="status" className="p-4 text-sm">正在读取任务…</p>}>
+              <ActivityContent onNavigate={() => setOpen(false)} />
+            </Suspense>}
           </div>
         </SheetContent>
       </Sheet>

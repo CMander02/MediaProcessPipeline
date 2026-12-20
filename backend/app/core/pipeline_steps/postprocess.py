@@ -28,6 +28,23 @@ from app.core.pipeline_steps.transcript import _plain_text_from_srt, _user_langu
 logger = logging.getLogger(__name__)
 
 
+def _polish_context(ctx: PipelineContext) -> dict:
+    from app.services.analysis.source_context import merge_hotwords
+
+    explicit = ctx.task.options.get("hotwords")
+    hotwords = merge_hotwords(explicit, ctx.source_context)
+    if hotwords:
+        existing = ctx.analysis.get("proper_nouns") or []
+        ctx.analysis["proper_nouns"] = list(dict.fromkeys([*hotwords, *existing]))
+    context = dict(ctx.analysis)
+    context["language"] = transcript_language(ctx.analysis, ctx.metadata.extra)
+    if explicit:
+        # A spelling inferred from the first ASR pass may itself be the error.
+        # Keep user-supplied spellings distinct from these automatic guesses.
+        context["user_hotwords"] = merge_hotwords(explicit, None)
+    return context
+
+
 async def postprocess(ctx: PipelineContext, *, finalize_archive: bool = True) -> None:
     from app.services.analysis import (
         analyze_content,
@@ -134,17 +151,9 @@ async def postprocess(ctx: PipelineContext, *, finalize_archive: bool = True) ->
             )
         else:
             from app.core.pipeline_steps.transcript_context import prepare_transcript_context
-            from app.services.analysis.source_context import merge_hotwords
 
             await prepare_transcript_context(ctx)
-            hotwords = merge_hotwords(ctx.task.options.get("hotwords"), ctx.source_context)
-            if hotwords and ctx.analysis:
-                existing = ctx.analysis.get("proper_nouns", []) or []
-                ctx.analysis["proper_nouns"] = list(set(existing + hotwords))
-            elif hotwords:
-                ctx.analysis = {"proper_nouns": hotwords}
-            polish_context = dict(ctx.analysis)
-            polish_context["language"] = transcript_language(ctx.analysis, ctx.metadata.extra)
+            polish_context = _polish_context(ctx)
             ctx.polished = await polish_text(
                 ctx.reviewed_srt or ctx.srt,
                 context=polish_context,

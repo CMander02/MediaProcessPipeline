@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import gc
 import logging
+import sys
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from threading import RLock
 from typing import Any
@@ -37,6 +39,32 @@ _LANGUAGE_NAMES = {
     "ru": "Russian",
     "russian": "Russian",
 }
+
+
+def _import_aligner() -> tuple[Any, Any]:
+    try:
+        import torch
+
+        from app.services.recognition.qwen_imports import import_forced_aligner
+        from app.services.transformers_imports import parallel_transformers_imports
+
+        with parallel_transformers_imports(aligner=True):
+            Qwen3ForcedAligner = import_forced_aligner()
+    except ImportError as exc:
+        raise RuntimeError("qwen-asr is required when asr_timestamp_mode is qwen_forced") from exc
+    return torch, Qwen3ForcedAligner
+
+
+def start_aligner_import() -> Future[tuple[Any, Any]] | None:
+    """Import Python modules during a long transcription. Leave weights and CUDA to _get."""
+    if sys.platform != "win32" or "qwen_asr" in sys.modules:
+        return None
+    worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="qwen-import")
+    try:
+        return worker.submit(_import_aligner)
+    finally:
+        # Let the one job finish, without delaying ASR cancellation or retaining an idle worker.
+        worker.shutdown(wait=False)
 
 
 class QwenForcedAlignerRuntime:
@@ -105,12 +133,6 @@ class QwenForcedAlignerRuntime:
             return []
         if len(audios) != len(texts):
             raise ValueError(f"align_batch length mismatch: audios={len(audios)}, texts={len(texts)}")
-        aligner = self._get(model_path, device)
-        normalized_device = self._key[1] if self._key else "cpu"
-        effective_batch = max(1, min(32, int(batch_size)))
-        if not normalized_device.startswith("cuda"):
-            effective_batch = min(effective_batch, 4)
-
         if isinstance(language, str):
             lang_names = [self._normalize_language_name(language)] * len(texts)
         else:
@@ -120,6 +142,13 @@ class QwenForcedAlignerRuntime:
 
         outputs: list[list[dict[str, Any]]] = [[] for _ in texts]
         active_indices = [idx for idx, text in enumerate(texts) if text.strip()]
+        if not active_indices:
+            return outputs
+        aligner = self._get(model_path, device)
+        normalized_device = self._key[1] if self._key else "cpu"
+        effective_batch = max(1, min(32, int(batch_size)))
+        if not normalized_device.startswith("cuda"):
+            effective_batch = min(effective_batch, 4)
         total = len(active_indices)
         completed = 0
 
@@ -196,20 +225,14 @@ class QwenForcedAlignerRuntime:
                 self._requested_key = requested_key
                 return self._aligner
             self.release()
-            try:
-                import torch
-                from qwen_asr import Qwen3ForcedAligner
-            except ImportError as exc:
-                raise RuntimeError(
-                    "qwen-asr is required when asr_timestamp_mode is qwen_forced"
-                ) from exc
+            torch, aligner_class = _import_aligner()
             dtype = torch.bfloat16 if normalized_device.startswith("cuda") else torch.float32
             logger.info(
                 "Loading Qwen3 ForcedAligner %s on %s",
                 resolved,
                 normalized_device,
             )
-            self._aligner = Qwen3ForcedAligner.from_pretrained(
+            self._aligner = aligner_class.from_pretrained(
                 str(resolved),
                 dtype=dtype,
                 device_map=normalized_device,
@@ -220,6 +243,8 @@ class QwenForcedAlignerRuntime:
 
     def release(self) -> None:
         with self._lock:
+            if self._aligner is None:
+                return
             self._aligner = None
             self._key = None
             self._requested_key = None

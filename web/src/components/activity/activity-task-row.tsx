@@ -4,7 +4,7 @@ import { Delete01Icon, Loading03Icon, PauseIcon, PlayIcon, RefreshIcon } from "@
 import type { Task } from "@/lib/api"
 import { STEP_NAME } from "@/lib/constants"
 import { cn } from "@/lib/utils"
-import { taskDisplayTitle } from "@/lib/task-display"
+import { taskDisplayTitle, waitingAfterDownload } from "@/lib/task-display"
 import { Button } from "@/components/ui/button"
 
 export type TaskRowAction = "pause" | "resume" | "retry" | "delete"
@@ -18,6 +18,7 @@ function shortTime(value: string | null | undefined): string {
 }
 
 function taskDetail(task: Task): string {
+  if (waitingAfterDownload(task)) return "下载完成，等待处理"
   const pct = Math.round((task.progress ?? 0) * 100)
   const step = task.current_step ? (STEP_NAME[task.current_step] ?? task.current_step) : null
   switch (task.status) {

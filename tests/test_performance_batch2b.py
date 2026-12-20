@@ -24,7 +24,7 @@ def test_queue_residency_keeps_models_on_high_vram_and_releases_on_low_vram(monk
     )
 
     high_vram = compute_device.ComputeCapabilities(cuda_available=True, torch_cuda_available=True, cuda_vram_bytes=24 * 1024**3)
-    monkeypatch.setattr(compute_device, "detect_compute_capabilities", lambda: high_vram)
+    monkeypatch.setattr(compute_device, "_CAPABILITIES_CACHE_VALUE", high_vram)
     queue_module._release_transcription_models()
     queue_module._release_local_llm_runtime()
     queue_module._flush_gpu_models()
@@ -38,7 +38,7 @@ def test_queue_residency_keeps_models_on_high_vram_and_releases_on_low_vram(monk
 
     # Low VRAM (8 GiB) still releases across stage transitions.
     low_vram = compute_device.ComputeCapabilities(cuda_available=True, torch_cuda_available=True, cuda_vram_bytes=8 * 1024**3)
-    monkeypatch.setattr(compute_device, "detect_compute_capabilities", lambda: low_vram)
+    monkeypatch.setattr(compute_device, "_CAPABILITIES_CACHE_VALUE", low_vram)
     queue_module._release_transcription_models()
     queue_module._release_local_llm_runtime()
     assert released["asr"] == 2
@@ -54,7 +54,7 @@ def test_llama_cpp_asr_keeps_server_and_aligner_resident_on_high_vram(tmp_path, 
     mmproj.write_bytes(b"m")
 
     high_vram = compute_device.ComputeCapabilities(cuda_available=True, torch_cuda_available=True, cuda_vram_bytes=24 * 1024**3)
-    monkeypatch.setattr(llama_cpp_asr, "detect_compute_capabilities", lambda: high_vram)
+    monkeypatch.setattr(llama_cpp_asr, "detect_host_capabilities", lambda: high_vram)
     monkeypatch.setattr(llama_cpp_asr, "validate_llama_asr_config", lambda _cfg: "")
     monkeypatch.setattr(
         ASRChunker,

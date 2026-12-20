@@ -9,9 +9,15 @@ import { buildProviderModelOptions } from "./settings/models/registry-utils"
 import { api, type Settings } from "@/lib/api"
 import { navigate } from "@/lib/router"
 
+const access = vi.hoisted(() => ({
+  online: true,
+  authExpired: false,
+  refresh: vi.fn(),
+  capabilities: undefined as { compute_capabilities: { torch_checked: boolean } } | undefined,
+}))
 vi.mock("@/hooks/use-app-access-context", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/hooks/use-app-access-context")>(),
-  useAppAccess: () => ({ online: true, authExpired: false }),
+  useAppAccess: () => access,
 }))
 
 const { mockSettings } = vi.hoisted((): { mockSettings: Settings } => ({
@@ -371,6 +377,8 @@ vi.stubGlobal("ResizeObserver", class {
 
 afterEach(() => {
   cleanup()
+  access.capabilities = undefined
+  access.refresh.mockClear()
 })
 
 describe("SettingsPanel", () => {
@@ -439,6 +447,20 @@ describe("SettingsPanel", () => {
     expect(labels).toEqual(["常规", "处理流程", "模型服务商", "来源与账号", "存储与网络", "多设备与同步", "高级", "关于与系统"])
     expect(screen.getByRole("heading", { name: "常规" })).toBeInTheDocument()
     expect(screen.getByText("循环播放")).toBeInTheDocument()
+  })
+
+  it("refreshes pending device support once on entering the pipeline group", async () => {
+    access.capabilities = { compute_capabilities: { torch_checked: false } }
+    render(<SettingsPanel />)
+    const nav = await screen.findByRole("navigation", { name: "设置分组" })
+    expect(access.refresh).not.toHaveBeenCalled()
+    fireEvent.click(within(nav).getByRole("button", { name: "处理流程" }))
+    await waitFor(() => expect(access.refresh).toHaveBeenCalledTimes(1))
+    access.capabilities.compute_capabilities.torch_checked = true
+    fireEvent.click(within(nav).getByRole("button", { name: "常规" }))
+    fireEvent.click(within(nav).getByRole("button", { name: "处理流程" }))
+    expect(access.refresh).toHaveBeenCalledTimes(1)
+    navigate("#/settings", { replace: true })
   })
 
   it("opens multi-device settings from the settings group", async () => {

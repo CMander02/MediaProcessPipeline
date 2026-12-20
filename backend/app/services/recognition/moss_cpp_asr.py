@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from app.core.compute_device import detect_compute_capabilities, resolve_compute_device
+from app.core.compute_device import detect_host_capabilities, resolve_compute_device
 from app.models import TranscriptSegment
 
 logger = logging.getLogger(__name__)
@@ -434,7 +434,7 @@ class MossCppASRService:
         model = resolve_moss_cpp_model(model_path)
         env = os.environ.copy()
         env["MTD_DEVICE"] = resolve_compute_device(
-            device or "auto", "moss_cpp", detect_compute_capabilities(),
+            device or "auto", "moss_cpp", detect_host_capabilities(),
         )
         env["MTD_THREADS"] = str(max(1, int(threads)))
         binary_dir = Path(binary).parent

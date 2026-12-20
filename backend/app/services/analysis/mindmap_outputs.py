@@ -5,7 +5,9 @@ import re
 from typing import Any
 
 from app.services.analysis.transcript_outputs import (
+    _SENTENCE_END_RE,
     _seconds_to_srt_timestamp,
+    _timestamp_bounds,
     _timestamp_to_seconds,
 )
 
@@ -119,6 +121,28 @@ def _chapter_key(chapter: dict, index: int) -> tuple[int, float]:
     except (TypeError, ValueError):
         start = 0.0
     return index, start
+
+
+def _auto_chapter_batches(segments: list[dict]) -> list[list[dict]]:
+    """Give each cue to one chapter, cutting near a sentence end or pause."""
+    size = min(120, max(80, len(segments) // 8))
+    count = (len(segments) + size - 1) // size
+    cuts = [0]
+    for part in range(1, count):
+        target = round(part * len(segments) / count)
+
+        def rank(i: int):
+            left, right = segments[i - 1], segments[i]
+            end = _timestamp_to_seconds(_timestamp_bounds(left["timestamp"])[1])
+            start = _timestamp_to_seconds(_timestamp_bounds(right["timestamp"])[0])
+            pause = start - end if start is not None and end is not None else 0
+            text = left["text"].rstrip()
+            finished = bool(_SENTENCE_END_RE.search(text)) and not text.endswith(("?", "？"))
+            return finished, pause >= 1.5, -abs(target - i)
+
+        cuts.append(max(range(target - 6, target + 7), key=rank))
+    cuts.append(len(segments))
+    return [segments[a:b] for a, b in zip(cuts, cuts[1:]) if b > a]
 
 
 def _split_segments_by_chapters(

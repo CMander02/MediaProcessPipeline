@@ -60,6 +60,7 @@ class SyncFile:
     size: int
     mime: str
     sha256: str
+    mtime_ns: int
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -128,8 +129,8 @@ class ArchiveSyncService:
                 "status": owner.status, "error": owner.error,
             }} if owner else {}
         item = service._archive_item(archive_dir, task_map, lite=True)
-        root = Path(get_runtime_settings().data_root).resolve()
         if item is None:
+            root = _database_root()
             rows = _get_conn().execute(
                 "SELECT archive_id FROM archive_sync_index WHERE archive_path IN (?,?) AND deleted=0",
                 (str(archive_dir), archive_dir.relative_to(root).as_posix()),
@@ -413,8 +414,12 @@ class ArchiveSyncService:
             (archive_id,),
         ).fetchone()
         if existing:
-            existing_path = Path(get_runtime_settings().data_root).resolve() / str(existing["archive_path"])
-            if existing_path.exists() and existing_path.resolve() != archive_dir.resolve():
+            existing_path = _database_root() / existing["archive_path"]
+            if (
+                existing_path != archive_dir
+                and existing_path.exists()
+                and existing_path.resolve() != archive_dir.resolve()
+            ):
                 archive_id = str(uuid4())
 
         if metadata.get("archive_id") != archive_id:
@@ -441,8 +446,9 @@ class ArchiveSyncService:
             "FROM archive_sync_index WHERE archive_id = ?",
             (archive_id,),
         ).fetchone()
-        root = Path(get_runtime_settings().data_root).resolve()
-        archive_path = archive_dir.resolve().relative_to(root).as_posix()
+        root = _database_root()
+        resolved_dir = archive_dir.resolve()
+        archive_path = resolved_dir.relative_to(root).as_posix()
         snapshot = dict(item)
         snapshot["archive_id"] = archive_id
         encoded, fields = encode_workspace_paths(snapshot, root)
@@ -454,7 +460,10 @@ class ArchiveSyncService:
             and not int(row["deleted"])
             and str(row["file_state"]) == file_state
             and previous == encoded
-            and (root / str(row["archive_path"])).resolve() == archive_dir.resolve()
+            and (
+                row["archive_path"] == archive_path
+                or (root / row["archive_path"]).resolve() == resolved_dir
+            )
         ):
             return
 
@@ -564,34 +573,34 @@ class ArchiveSyncService:
 
 
     def _file_state(self, archive_dir: Path) -> str:
-        files = []
-        for entry in self._iter_sync_files(archive_dir, with_hash=False):
-            target = archive_dir / Path(*PurePosixPath(entry.relative_path).parts)
-            stat = target.stat()
-            files.append([entry.relative_path, stat.st_size, stat.st_mtime_ns])
+        files = [
+            [entry.relative_path, entry.size, entry.mtime_ns]
+            for entry in self._iter_sync_files(archive_dir, with_hash=False)
+        ]
         return json.dumps(files, ensure_ascii=False, separators=(",", ":"))
 
     def _iter_sync_files(self, archive_dir: Path, *, with_hash: bool) -> Iterable[SyncFile]:
         root = archive_dir.resolve()
-        candidates = sorted(
-            (path for path in root.rglob("*") if path.is_file()),
-            key=lambda path: path.as_posix().casefold(),
-        )
-        for path in candidates:
-            if path.is_symlink():
-                continue
-            try:
-                relative = path.relative_to(root)
-                resolved = path.resolve()
-                resolved.relative_to(root)
-            except ValueError:
-                continue
-            relative_posix = relative.as_posix()
+        for path in sorted(root.rglob("*"), key=lambda path: path.as_posix().casefold()):
+            relative = path.relative_to(root)
             if not self._is_allowed(relative):
                 continue
+            try:
+                # A single non-following stat rejects links and directories and
+                # supplies both fields needed by the startup index.
+                info = path.lstat()
+                if not stat.S_ISREG(info.st_mode):
+                    continue
+                resolved = path.resolve()
+                resolved.relative_to(root)
+            except (ValueError, FileNotFoundError, NotADirectoryError):
+                continue
+            relative_posix = relative.as_posix()
             sha256 = self._sha256(resolved) if with_hash else ""
             mime = mimetypes.guess_type(relative_posix)[0] or "application/octet-stream"
-            yield SyncFile(relative_posix, resolved.stat().st_size, mime, sha256)
+            if with_hash:
+                info = resolved.stat()
+            yield SyncFile(relative_posix, info.st_size, mime, sha256, info.st_mtime_ns)
 
     @staticmethod
     def _is_allowed(relative: Path) -> bool:

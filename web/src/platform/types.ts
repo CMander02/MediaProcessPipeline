@@ -64,7 +64,8 @@ export interface PlatformAdapter {
   consumeSharedText(): string | null
   syncTheme(dark: boolean): Promise<void>
   getOfflineSyncStatus(): Promise<OfflineSyncStatus>
-  listOfflineArchives(): Promise<OfflineArchiveRecord[]>
+  listOfflineArchives(previewOnly?: boolean): Promise<OfflineArchiveRecord[]>
+  getOfflineCovers?(archiveIds: string[]): Promise<Record<string, OfflineArchiveFile[]>>
   getOfflineArchive(archiveId: string): Promise<OfflineArchiveRecord | null>
   readOfflineText(archiveId: string, relativePath: string): Promise<string>
   syncOfflineArchives(): Promise<OfflineSyncStatus>

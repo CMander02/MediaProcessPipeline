@@ -59,6 +59,13 @@ function choose(label: string, option: string) {
 }
 
 describe("local compute device settings", () => {
+  it.each(["torch", "transformers", "uvr"] as const)("shows pending %s support until first use", (component) => {
+    host.capabilities = { ...cpuHost, metal_available: true, torch_checked: false }
+    render(<DeviceSettingRow component={component} value="gpu" onChange={vi.fn()} />)
+    expect(screen.getByRole("combobox", { name: "运行设备" })).toHaveTextContent("GPU（首次使用时检测）")
+    expect(screen.queryByText(/自动模式使用 CPU/)).not.toBeInTheDocument()
+  })
+
   it("shows CPU fallback and saves the unified GPU value on a CPU host", () => {
     const onChange = vi.fn()
     render(<DeviceSettingRow component="uvr" value="auto" onChange={onChange} />)
@@ -185,6 +192,29 @@ describe("remote speech recognition", () => {
     expect(screen.getByText(/当前使用 MOSS/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: "切换到标准语音识别" }))
     expect(updateSetting).toHaveBeenCalledWith("audio_processing_flow", "asr")
+  })
+
+  it("keeps SiliconFlow slicing and optional alignment independent from local ASR", () => {
+    const updateSetting = vi.fn().mockResolvedValue(undefined)
+    const props = { updateSetting, saving: {}, saved: {}, sherpaStatus: null }
+    const remote = { ...settings, asr_provider: "siliconflow", asr_timestamp_mode: "qwen_forced" }
+    const { rerender } = render(<AsrSettingsControls {...props} settings={remote} />)
+    expect(screen.queryByText("对齐设备")).not.toBeInTheDocument()
+    choose("语音识别模型", "Qwen/Qwen3-ASR-1.7B")
+    expect(updateSetting).toHaveBeenCalledWith("siliconflow_asr_model", "Qwen/Qwen3-ASR-1.7B")
+    const limit = screen.getByLabelText("最大分段（秒）")
+    fireEvent.change(limit, { target: { value: "120" } })
+    fireEvent.blur(limit)
+    expect(updateSetting).toHaveBeenCalledWith("siliconflow_asr_max_chunk_sec", 120)
+    choose("上传切分", "优先按停顿切分")
+    expect(updateSetting).toHaveBeenCalledWith("siliconflow_asr_chunk_strategy", "auto")
+    choose("字幕时间", "本地 Qwen3 强制对齐")
+    expect(updateSetting).toHaveBeenCalledWith("siliconflow_asr_timestamp_mode", "qwen_forced")
+    rerender(<AsrSettingsControls {...props} settings={{
+      ...remote, siliconflow_asr_chunk_strategy: "auto", siliconflow_asr_timestamp_mode: "qwen_forced",
+    }} />)
+    expect(screen.getByText("对齐设备")).toBeInTheDocument()
+    expect(screen.getByText("VAD 模型")).toBeInTheDocument()
   })
 
   it.each([

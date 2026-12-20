@@ -1,6 +1,7 @@
 import base64
 import io
 from pathlib import Path
+import struct
 import sys
 import threading
 import time
@@ -29,7 +30,10 @@ def config(tmp_path):
 
 @pytest.fixture
 def service(monkeypatch, config, tmp_path):
-    monkeypatch.setattr(module, "detect_compute_capabilities", lambda: ComputeCapabilities(cuda_available=True))
+    monkeypatch.setattr(
+        module, "detect_host_capabilities", lambda: ComputeCapabilities(cuda_available=True),
+    )
+    monkeypatch.setattr(module, "start_aligner_import", lambda: None)
     svc = module.LlamaCppASRService()
     runtime = SimpleNamespace(config=None, stopped=False)
     def ensure(value):
@@ -184,6 +188,56 @@ def test_default_binding_and_explicit_provider_override(config):
     assert other.model == settings.sherpa_model_id
 
 
+def _gguf_header(**fields):
+    data = bytearray(b"GGUF" + struct.pack("<IQQ", 3, 0, len(fields)))
+    for key, value in fields.items():
+        data += struct.pack("<Q", len(key)) + key.encode() + struct.pack("<II", 4, value)
+    return data
+
+
+@pytest.mark.parametrize("width", [1024, 2048])
+def test_asr_dflash_requires_matching_causal_draft(config, tmp_path, width):
+    target = Path(config["model_path"])
+    target.write_bytes(_gguf_header(**{"qwen3vl.embedding_length": width}))
+    draft = tmp_path / "草稿.gguf"
+    engine = tmp_path / "dflash-server"
+    engine.touch()
+    settings = RuntimeSettings(
+        llama_cpp_binary_path=config["binary_path"],
+        llama_asr_model_path=str(target), llama_asr_mmproj_path=config["mmproj_path"],
+        llama_asr_dflash_binary_path=str(engine), asr_timestamp_mode="vad",
+    )
+    plain = resolve_asr_binding(settings).request_kwargs
+    assert plain["binary_path"] == config["binary_path"]
+    assert "dflash_model_path" not in plain
+    settings.llama_asr_dflash_model_path = str(draft)
+    assert "does not exist" in resolve_asr_binding(settings).reason
+    fields = {"dflash.embedding_length": width, "dflash.block_size": 8}
+    draft.write_bytes(_gguf_header(**fields))
+    assert "causal" in resolve_asr_binding(settings).reason
+    fields["dflash.asr_causal"] = 1
+    draft.write_bytes(_gguf_header(**fields))
+    binding = resolve_asr_binding(settings)
+    assert binding.configured
+    assert binding.request_kwargs["binary_path"] == str(engine)
+    assert binding.request_kwargs["dflash_model_path"] == str(draft)
+    assert binding.request_kwargs["parallel"] == 8
+    assert settings.llama_cpp_binary_path == config["binary_path"]
+    fields["dflash.embedding_length"] = 3072 - width
+    draft.write_bytes(_gguf_header(**fields))
+    assert "must match" in resolve_asr_binding(settings).reason
+    settings.llama_asr_dflash_model_path = ""
+    assert resolve_asr_binding(settings).request_kwargs == plain
+
+
+def test_asr_dflash_checks_explicit_binary_and_optional_backend(config, tmp_path):
+    values = dict(config, dflash_model_path=config["model_path"])
+    assert "dflash_binary_path" in module.validate_llama_asr_config({**values, "binary_path": ""})
+    assert "GGUF" in module.validate_llama_asr_config(values)
+    values["ggml_backend_path"] = str(tmp_path / "missing.dll")
+    assert "ggml_backend_path" in module.validate_llama_asr_config(values)
+
+
 def test_missing_projector_and_unsupported_native_timestamps(config):
     assert "mmproj_path" in module.validate_llama_asr_config({**config, "mmproj_path": ""})
     assert "timestamps" in module.validate_llama_asr_config({**config, "timestamp_mode": "native"})
@@ -223,6 +277,63 @@ def test_default_forced_alignment_uses_chunk_audio_and_absolute_offsets(monkeypa
 
 def test_auto_requires_aligner_instead_of_silent_vad_fallback(config):
     assert "required" in module.validate_llama_asr_config({**config, "timestamp_mode": "auto"})
+
+
+@pytest.mark.parametrize("mode,parallel,text,expected", [
+    ("vad", 2, "有文字", []),
+    ("auto", 3, "有文字", []),
+    ("qwen_forced", 2, "……！", []),
+    ("auto", 2, "有文字", ["import", "join"]),
+    ("qwen_forced", 2, "有文字", ["import", "join"]),
+])
+def test_imports_only_overlap_needed_alignment_with_remaining_work(
+    monkeypatch, service, config, mode, parallel, text, expected,
+):
+    from app.services.recognition import alignment
+
+    svc, audio, runtime, _ = service
+    config.update(timestamp_mode=mode, parallel=parallel, aligner_model_path=str(audio.parent))
+    mock_client(monkeypatch, texts={i: text for i in (1, 2, 3)})
+    events, updates = [], []
+
+    def join():
+        assert runtime.stopped
+        events.append("join")
+
+    def start():
+        assert not runtime.stopped
+        assert updates[-1]["completed_chunks"] == 1
+        events.append("import")
+        return SimpleNamespace(result=join)
+
+    def align(*args, **kwargs):
+        assert events == expected
+        return [{"text": text, "start": 0.1, "end": 0.9}]
+
+    monkeypatch.setattr(module, "start_aligner_import", start)
+    monkeypatch.setattr(alignment, "get_qwen_forced_aligner", lambda: SimpleNamespace(
+        align=align, release=lambda: None))
+    svc.transcribe(str(audio), runtime_config=config, progress_callback=updates.append)
+    assert events == expected
+
+
+def test_early_import_error_does_not_drop_required_alignment(monkeypatch, service, config):
+    from app.services.recognition import alignment
+
+    svc, audio, runtime, _ = service
+    config.update(timestamp_mode="qwen_forced", aligner_model_path=str(audio.parent))
+    mock_client(monkeypatch)
+    released = []
+
+    def failed():
+        raise RuntimeError("missing aligner dependency")
+
+    monkeypatch.setattr(module, "start_aligner_import", lambda: SimpleNamespace(result=failed))
+    monkeypatch.setattr(alignment, "get_qwen_forced_aligner", lambda: SimpleNamespace(
+        release=lambda: released.append(True)))
+    with pytest.raises(RuntimeError, match="missing aligner dependency"):
+        svc.transcribe(str(audio), runtime_config=config)
+    assert runtime.stopped and released == [True]
 
 
 def test_forced_alignment_skips_punctuation_only_segment(monkeypatch, service, config):
@@ -266,7 +377,10 @@ def test_mac_auto_asr_uses_metal_and_independent_alignment(monkeypatch, service,
 
     svc, audio, runtime, _ = service
     mock_client(monkeypatch)
-    monkeypatch.setattr(module, "detect_compute_capabilities", lambda: ComputeCapabilities(metal_available=True, mps_available=True))
+    monkeypatch.setattr(
+        module, "detect_host_capabilities",
+        lambda: ComputeCapabilities(metal_available=True, mps_available=True),
+    )
     alignment_devices = []
 
     def align(audio_path, text, language, **kwargs):

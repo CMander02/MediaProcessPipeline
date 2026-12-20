@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import logging
+import math
 import subprocess
 import tempfile
+import wave
 from pathlib import Path
 from typing import Any
 
@@ -60,13 +62,14 @@ class ASRChunker:
         if duration <= 0:
             return [AudioChunk(0.0, round(max_duration, 3))]
 
-        chunks: list[AudioChunk] = []
-        start = 0.0
-        while start < duration:
-            end = min(start + max_duration, duration)
-            chunks.append(AudioChunk(round(start, 3), round(end, 3)))
-            start = end
-        return chunks or [AudioChunk(0.0, round(duration, 3))]
+        # The export API addresses milliseconds. Round the final sample up so
+        # a clip just over a boundary never loses its tail or sends an empty WAV.
+        total_ms = math.ceil(round(duration * 1000, 6))
+        step_ms = max(1, int(max_duration * 1000))
+        return [
+            AudioChunk(start / 1000, min(start + step_ms, total_ms) / 1000)
+            for start in range(0, total_ms, step_ms)
+        ]
 
     def sherpa_vad_chunks(
         self,
@@ -219,6 +222,27 @@ class ASRChunker:
         return result
 
     def export_wav(self, audio_path: str | Path, chunk: AudioChunk, wav_path: str | Path) -> None:
+        # A prepared ASR WAV can be sliced at sample boundaries without
+        # starting an ffmpeg process or decoding the same file for every part.
+        if Path(audio_path).suffix.lower() == ".wav":
+            try:
+                with wave.open(str(audio_path), "rb") as src:
+                    if (src.getnchannels(), src.getsampwidth(), src.getframerate()) == (
+                        1,
+                        2,
+                        16000,
+                    ):
+                        start, end = round(chunk.start * 16000), round(chunk.end * 16000)
+                        src.setpos(start)
+                        frames = src.readframes(max(0, end - start))
+                        if not frames:
+                            raise ValueError("音频分段没有有效采样")
+                        with wave.open(str(wav_path), "wb") as dest:
+                            dest.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+                            dest.writeframes(frames)
+                        return
+            except (wave.Error, EOFError):
+                pass  # ffmpeg also supports compressed and extensible WAV variants.
         duration = max(0.0, chunk.end - chunk.start)
         cmd = [
             "ffmpeg",
@@ -438,7 +462,7 @@ class ASRChunker:
                     (
                         (internal[i].end + internal[i + 1].start) / 2
                         for i in range(len(internal) - 1)
-                        if current < (internal[i].end + internal[i + 1].start) / 2 < chunk.end
+                        if current < (internal[i].end + internal[i + 1].start) / 2 <= target
                     ),
                     key=lambda value: abs(value - target),
                     default=target,

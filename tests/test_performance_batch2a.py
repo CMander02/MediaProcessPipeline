@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from types import SimpleNamespace
 
 import numpy as np
@@ -10,13 +12,65 @@ from app.core import compute_device
 from app.services.recognition import alignment
 
 
+def test_concurrent_torch_tasks_share_one_cold_probe(monkeypatch):
+    compute_device.clear_compute_capabilities_cache()
+    started = Event()
+    release = Event()
+    onnx_started = Event()
+    calls = []
+
+    def providers():
+        calls.append("onnx")
+        onnx_started.set()
+        return ("CPUExecutionProvider",)
+
+    def load_module(name):
+        if name != "torch":
+            raise ImportError(name)
+        calls.append("torch")
+        started.set()
+        assert release.wait(timeout=10)
+        return SimpleNamespace(
+            cuda=SimpleNamespace(
+                is_available=lambda: True,
+                get_device_properties=lambda _: SimpleNamespace(total_memory=24 * 1024**3),
+            )
+        )
+
+    monkeypatch.setattr(compute_device, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(compute_device, "importlib", SimpleNamespace(import_module=load_module))
+    monkeypatch.setattr(compute_device, "_nvidia_device", lambda: (False, 0))
+    monkeypatch.setattr(compute_device, "_onnx_providers", providers)
+    try:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            first = pool.submit(compute_device.detect_compute_capabilities)
+            try:
+                assert started.wait(timeout=5)
+                second = pool.submit(compute_device.detect_compute_capabilities)
+                assert onnx_started.wait(timeout=5)
+                host = pool.submit(compute_device.detect_host_capabilities).result(timeout=5)
+                assert not host.torch_checked
+                # Queue maintenance must not block on GPU discovery.
+                cached = pool.submit(compute_device.supports_model_residency, probe=False)
+                assert cached.result(timeout=5) is False
+            finally:
+                release.set()
+            assert first.result() is second.result()
+            assert first.result().onnx_providers == ("CPUExecutionProvider",)
+            assert compute_device.supports_model_residency(probe=False)
+            assert sorted(calls) == ["onnx", "torch"]
+    finally:
+        compute_device.clear_compute_capabilities_cache()
+
+
 def test_detect_compute_capabilities_caches_probe_within_process(monkeypatch):
     compute_device.clear_compute_capabilities_cache()
-    probe_calls = 0
+    probe_calls = []
 
     def fake_run(args, **kwargs):
-        nonlocal probe_calls
-        probe_calls += 1
+        probe_calls.append(args[0])
+        if args[0] == "nvidia-smi":
+            return SimpleNamespace(returncode=0, stdout="0, 24576")
         return SimpleNamespace(returncode=0, stdout='["CPUExecutionProvider"]')
 
     fake_modules = {
@@ -39,7 +93,7 @@ def test_detect_compute_capabilities_caches_probe_within_process(monkeypatch):
     for _ in range(50):
         again = compute_device.detect_compute_capabilities()
         assert again == first
-    assert probe_calls == 1
+    assert probe_calls == ["nvidia-smi", "python"]
     assert first.cuda_vram_bytes == 24 * 1024**3
     assert compute_device.supports_model_residency(first) is True
     compute_device.clear_compute_capabilities_cache()

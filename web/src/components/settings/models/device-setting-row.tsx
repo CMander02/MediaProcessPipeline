@@ -9,6 +9,9 @@ type ComputeComponent = "uvr" | "sherpa_onnx" | "llama_cpp" | "moss_cpp" | "torc
 
 function gpuLabel(component: ComputeComponent, capabilities: ComputeCapabilities | undefined): string {
   if (!capabilities) return "GPU（能力待检测）"
+  if (capabilities.torch_checked === false && ["torch", "transformers", "uvr"].includes(component)) {
+    return "GPU（首次使用时检测）"
+  }
   const configured = capabilities.component_gpu_backends?.[component]
   if (configured === null) return "GPU（当前组件不可用）"
   if (configured) return `GPU（${configured === "cuda" ? "CUDA" : configured === "mps" ? "MPS" : "Metal"}）`

@@ -224,6 +224,7 @@ class TaskQueue:
         self._pipeline_fn: Callable[..., Coroutine[Any, Any, None]] | None = None
 
         self._active_download_ids: set[UUID] = set()
+        self._compute_ready = asyncio.Event()
         self._active_gpu_id: UUID | None = None
         self._running_tasks: dict[UUID, asyncio.Task] = {}
         self._run_finished: dict[UUID, asyncio.Event] = {}
@@ -257,6 +258,11 @@ class TaskQueue:
     @property
     def download_task_ids(self) -> set[UUID]:
         return set(self._active_download_ids)
+
+    @property
+    def download_count(self) -> int:
+        """Active and queued network work, independent of the compute backlog."""
+        return len(self._active_download_ids) + self._download_queue.qsize()
 
     @property
     def pending_count(self) -> int:
@@ -310,6 +316,7 @@ class TaskQueue:
                 await self.advance_to_postprocess(task_id)
             elif task is not None and not _needs_download_queue(task):
                 await self._gpu_queue.put(task_id)
+                self._compute_ready.set()
                 log_event(
                     logger,
                     logging.INFO,
@@ -829,6 +836,8 @@ class TaskQueue:
             else:
                 retained.append(item)
         raw_queue.extend(retained)
+        if removed:
+            self._compute_ready.set()
         for _ in range(removed):
             try:
                 queue.task_done()
@@ -1109,9 +1118,7 @@ class TaskQueue:
         try:
             while self._running:
                 try:
-                    task_id = await asyncio.wait_for(self._download_queue.get(), timeout=1.0)
-                except asyncio.TimeoutError:
-                    continue
+                    task_id = await self._download_queue.get()
                 except asyncio.CancelledError:
                     break
 
@@ -1143,11 +1150,14 @@ class TaskQueue:
                     self._download_queue.task_done()
                     self._run_finished.pop(task_id, None)
                     finished.set()
+                    self._compute_ready.set()
         finally:
             reset_context(w_token, worker_var)
 
     async def _gpu_worker(self) -> None:
-        """Drain transcription work before sequential LLM post-processing."""
+        """Finish each task before transcribing the next downloaded item."""
+        from app.core.settings import get_runtime_settings
+
         w_token = set_worker_context("gpu-1")
         previous_stage: str | None = None
         try:
@@ -1156,21 +1166,26 @@ class TaskQueue:
                 # starting the next task's transcription, so a steady stream
                 # of new downloads/transcriptions can no longer starve tasks
                 # that are one LLM pass away from completing.
-                try:
-                    task_id = self._postprocess_queue.get_nowait()
+                self._compute_ready.clear()
+                if not self._postprocess_queue.empty():
                     source_queue = self._postprocess_queue
                     stage = "postprocess"
-                except asyncio.QueueEmpty:
-                    try:
-                        task_id = self._gpu_queue.get_nowait()
-                        source_queue = self._gpu_queue
-                        stage = "transcribe"
-                    except asyncio.QueueEmpty:
-                        try:
-                            await asyncio.sleep(0.2)
-                        except asyncio.CancelledError:
-                            break
-                        continue
+                elif not self._gpu_queue.empty():
+                    source_queue = self._gpu_queue
+                    stage = "transcribe"
+                else:
+                    await self._compute_ready.wait()
+                    continue
+
+                # Leave the item visible to cancellation, reconnect and queue
+                # inspection until its download worker has finished cleanup.
+                head = source_queue._queue[0]  # type: ignore[attr-defined]
+                if self._active_download_ids and (
+                    head in self._active_download_ids
+                    or (stage == "transcribe" and not get_runtime_settings().pipeline_overlap)
+                ):
+                    await self._compute_ready.wait()
+                    continue
 
                 if stage != previous_stage:
                     if stage == "postprocess":
@@ -1184,7 +1199,10 @@ class TaskQueue:
                     elif previous_stage == "postprocess":
                         await asyncio.to_thread(_release_local_llm_runtime)
                     previous_stage = stage
+                    # Release may have yielded to a pause, cancel or new download.
+                    continue
 
+                task_id = source_queue.get_nowait()
                 store = get_task_store()
                 task = store.get(task_id)
                 from app.core.library import task_is_deleting
@@ -1200,22 +1218,6 @@ class TaskQueue:
                     await self.advance_to_postprocess(task_id)
                     source_queue.task_done()
                     continue
-
-                # Serial mode: wait until all downloads are idle before transcribing.
-                # Post-processing never waits — downloads do not use the GPU.
-                from app.core.settings import get_runtime_settings
-                if stage == "transcribe" and not get_runtime_settings().pipeline_overlap:
-                    waited = 0
-                    while self._active_download_ids and self._running:
-                        if waited == 0:
-                            log_event(
-                                logger,
-                                logging.INFO,
-                                "queue.gpu.waiting_for_downloads",
-                                active_downloads=len(self._active_download_ids),
-                            )
-                        await asyncio.sleep(0.5)
-                        waited += 1
 
                 self._active_gpu_id = task_id
                 finished = self._run_finished[task_id] = asyncio.Event()
@@ -1271,11 +1273,13 @@ class TaskQueue:
             await self.advance_to_postprocess(task_id)
             return
         await self._gpu_queue.put(task_id)
+        self._compute_ready.set()
         log_event(logger, logging.INFO, "queue.gpu.enqueued", depth=self._gpu_queue.qsize())
 
     async def advance_to_postprocess(self, task_id: UUID) -> None:
         """Move a transcript-ready task to the deferred LLM queue."""
         await self._postprocess_queue.put(task_id)
+        self._compute_ready.set()
         log_event(
             logger,
             logging.INFO,

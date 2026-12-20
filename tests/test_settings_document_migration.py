@@ -773,12 +773,18 @@ def test_llama_asr_patch_and_binding_roundtrip(isolated_settings_file):
     updated = core_settings.patch_runtime_settings({
         "asr_provider": "llama_cpp", "llama_asr_model_path": "D:/模型/asr.gguf",
         "llama_asr_mmproj_path": "D:/模型/mmproj.gguf", "llama_asr_concurrency": 8,
+        "llama_asr_dflash_model_path": "D:/模型/草稿.gguf",
+        "llama_asr_dflash_binary_path": "D:/模型/llama-server.exe",
+        "llama_asr_dflash_backend_path": "D:/模型/ggml-cuda.dll",
     })
     assert updated.runtime_model_bindings["asr"].provider_id == "llama_cpp"
     assert updated.runtime_model_bindings["asr"].model_id == "D:/模型/asr.gguf"
     reloaded = core_settings._load_settings_from_file()
     assert reloaded.asr_provider == "llama_cpp"
     assert reloaded.llama_asr_concurrency == 8
+    assert reloaded.llama_asr_dflash_model_path == "D:/模型/草稿.gguf"
+    assert reloaded.llama_asr_dflash_binary_path == "D:/模型/llama-server.exe"
+    assert reloaded.llama_asr_dflash_backend_path == "D:/模型/ggml-cuda.dll"
     updated = core_settings.patch_runtime_settings({"runtime_model_bindings": {
         "asr": {"provider_id": "llama_cpp", "model_id": "D:/模型/other.gguf", "capability": "asr"},
     }})
@@ -996,6 +1002,33 @@ def test_cloud_settings_switch_and_mask_after_reload(isolated_settings_file):
     assert bound.model == "TeleAI/TeleSpeechASR"
     core_settings.patch_runtime_settings({"groq_api_key": ""})
     assert not resolve_asr_binding(core_settings._load_settings_from_file(), {"asr_provider": "groq"}).configured
+
+
+def test_siliconflow_qwen_selection_round_trips_without_changing_local_model(
+    isolated_settings_file,
+):
+    from app.core.model_router import resolve_asr_binding
+
+    defaults = core_settings.get_runtime_settings()
+    assert defaults.siliconflow_asr_model == "FunAudioLLM/SenseVoiceSmall"
+    core_settings.patch_runtime_settings({
+        "asr_provider": "siliconflow",
+        "siliconflow_api_key": "synthetic-cloud-key",
+        "siliconflow_asr_model": "Qwen/Qwen3-ASR-1.7B",
+        "siliconflow_asr_max_chunk_sec": 120,
+        "siliconflow_asr_timestamp_mode": "qwen_forced",
+        "qwen3_aligner_model_path": "example/aligner",
+    })
+    loaded = core_settings._load_settings_from_file()
+    binding = resolve_asr_binding(loaded)
+    assert binding.configured and binding.model == "Qwen/Qwen3-ASR-1.7B"
+    assert binding.request_kwargs["endpoint"] == "https://api.siliconflow.cn/v1/audio/transcriptions"
+    assert binding.request_kwargs["max_chunk_sec"] == 120
+    assert binding.request_kwargs["timestamp_mode"] == "qwen_forced"
+    assert loaded.sherpa_model_id == defaults.sherpa_model_id
+    pure = resolve_asr_binding(loaded, {"api_flow": True})
+    assert pure.model == binding.model and pure.request_kwargs["timestamp_mode"] == "auto"
+    assert not pure.diarize and "aligner_model_path" not in pure.request_kwargs
 
 
 def test_fresh_install_and_legacy_bindings_use_the_selected_provider_model(isolated_settings_file):

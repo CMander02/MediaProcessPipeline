@@ -4,9 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { useArchivePage } from "@/hooks/use-archive-page"
 import type { ArchiveItem, ArchivePage, ArchiveQuery } from "@/repositories/archive-types"
 
-const mocks = vi.hoisted(() => ({ listPage: vi.fn(), triggerSync: vi.fn(), server: "",
+const mocks = vi.hoisted(() => ({ listPage: vi.fn(), triggerSync: vi.fn(), server: "", online: true,
   platform: { kind: "web", isNative: false } }))
 vi.mock("@/platform/use-platform", () => ({ usePlatform: () => mocks.platform }))
+vi.mock("@/hooks/use-app-access-context", () => ({ useOnline: () => mocks.online }))
 vi.mock("@/repositories/archive-repository", () => ({ createArchiveRepository: () => mocks }))
 vi.mock("@/hooks/use-archives", () => ({ preloadThumbnails: vi.fn() }))
 vi.mock("@/lib/api", () => ({ getApiClientConfig: () => ({ baseUrl: mocks.server }) }))
@@ -20,11 +21,34 @@ function result(page = 1, workspace = "root-a"): ArchivePage {
 }
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.online = true
+  mocks.platform = { kind: "web", isNative: false }
   mocks.server = `http://localhost:18000/test-${++serverNumber}`
 })
 afterEach(cleanup)
 
 describe("archive pagination requests", () => {
+  it("keeps the local page visible during verification and rejects an older remote response after disconnect", async () => {
+    mocks.online = false
+    mocks.platform = { kind: "android", isNative: true }
+    let finish!: (value: ArchivePage) => void
+    const pending = new Promise<ArchivePage>((resolve) => { finish = resolve })
+    mocks.listPage.mockImplementation((_query: ArchiveQuery, offline?: boolean) => offline ? Promise.resolve(result(1, "offline")) : pending)
+    const view = renderHook(() => useArchivePage(query))
+    await waitFor(() => expect(view.result.current.archives[0]?.path).toBe("offline/1"))
+    expect(mocks.listPage).toHaveBeenCalledWith(query, true)
+    expect(mocks.triggerSync).not.toHaveBeenCalled()
+    mocks.online = true
+    view.rerender()
+    expect(view.result.current.archives[0]?.path).toBe("offline/1")
+    expect(view.result.current.loading).toBe(false)
+    expect(mocks.listPage).toHaveBeenLastCalledWith(query)
+    mocks.online = false
+    view.rerender()
+    await act(async () => finish(result(1, "remote")))
+    expect(view.result.current.archives[0]?.path).toBe("offline/1")
+  })
+
   it("keeps empty archive and folder references stable while a page is loading", async () => {
     let resolve!: (page: ArchivePage) => void
     mocks.listPage.mockReturnValue(new Promise<ArchivePage>((done) => { resolve = done }))

@@ -475,6 +475,7 @@ export interface AuthStatus {
 
 export interface Capabilities {
   compute_capabilities?: ComputeCapabilities
+  required?: boolean
   mode: "local" | "remote"
   authenticated: boolean
   url_submission: boolean
@@ -493,6 +494,7 @@ export interface ComputeCapabilities {
   cuda_available: boolean
   mps_available: boolean
   metal_available: boolean
+  torch_checked?: boolean
   recommended_gpu_backend: "cuda" | "mps" | "metal" | null
   component_gpu_backends?: Partial<Record<"uvr" | "sherpa_onnx" | "llama_cpp" | "moss_cpp" | "torch" | "transformers", "cuda" | "mps" | "metal" | null>>
 }
@@ -605,6 +607,8 @@ function dispatchApiEvent(name: "mpp:api-error" | "mpp:offline" | "mpp:capabilit
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const { baseUrl, credentialProvider } = apiClientConfig
+  const current = () => !init.signal?.aborted && baseUrl === apiClientConfig.baseUrl && credentialProvider === apiClientConfig.credentialProvider
   let res: Response
   try {
     res = await fetch(resolveApiUrl(path), {
@@ -612,13 +616,13 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
       credentials: init.credentials ?? apiClientConfig.credentials,
     })
   } catch (error) {
-    dispatchApiEvent("mpp:offline", { path })
+    if (current()) dispatchApiEvent("mpp:offline", { path })
     throw new ApiRequestError(error instanceof Error ? error.message : "网络连接失败", 0, path)
   }
 
   if (!res.ok) {
     const error = await parseError(res, path)
-    if (res.status === 401 || res.status === 403) {
+    if (current() && (res.status === 401 || res.status === 403)) {
       dispatchApiEvent("mpp:api-error", { status: res.status, path, message: error.message })
     }
     throw error
@@ -626,8 +630,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   return readJson<T>(res)
 }
 
-async function get<T>(path: string): Promise<T> {
-  return request<T>(path, { headers: headers() })
+async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
+  return request<T>(path, { headers: headers(), signal })
 }
 
 async function post<T>(path: string, body?: unknown): Promise<T> {
@@ -690,7 +694,7 @@ export const api = {
   },
 
   auth: {
-    status: () => get<AuthStatus>("/api/auth/status"),
+    status: (signal?: AbortSignal) => get<AuthStatus>("/api/auth/status", signal),
     unlock: (token: string) => post<AuthStatus>("/api/auth/unlock", { token }),
     unlockForNative: (token: string) => request<AuthStatus>("/api/auth/unlock", {
       method: "POST",
@@ -701,8 +705,8 @@ export const api = {
     logout: () => post<AuthStatus>("/api/auth/logout"),
   },
 
-  capabilities: async () => {
-    const remote = await get<Capabilities>("/api/capabilities")
+  capabilities: async (signal?: AbortSignal, includeCompute = true) => {
+    const remote = await get<Capabilities>(includeCompute ? "/api/capabilities" : "/api/capabilities?include_compute=false", signal)
     return { workflow_version: 1, ...remote }
   },
 

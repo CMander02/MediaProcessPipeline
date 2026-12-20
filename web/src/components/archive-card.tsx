@@ -27,7 +27,7 @@ import {
   Loading03Icon, RefreshIcon, PauseIcon, PlayIcon, PlayCircleIcon, AiMagicIcon, FileVideoIcon,
   MoreHorizontalIcon, Tick02Icon,
 } from "@hugeicons/core-free-icons"
-import { archiveDisplayTitle, checkpointAction } from "@/lib/task-display"
+import { archiveDisplayTitle, checkpointAction, waitingAfterDownload } from "@/lib/task-display"
 import { normalizeSourceFilter, resolveArchivePlatform } from "@/lib/archive-filters"
 
 interface ArchiveCardProps {
@@ -137,8 +137,11 @@ export function ArchiveCard({
       ? (canResume ? { label: "继续", run: onResume, busy: taskActionBusy } : null)
       : null
 
+  const activeLabel = waitingAfterDownload(task)
+    ? "已下载，等待处理"
+    : task?.status === "queued" ? "排队中" : `${stepLabel ?? "处理中"}${progress !== null ? ` ${progress}%` : ""}`
   const statusPill = status === "processing"
-    ? { text: task?.status === "queued" ? "排队中" : `${stepLabel ?? "处理中"}${progress !== null ? ` ${progress}%` : ""}`, tone: "running" }
+    ? { text: activeLabel, tone: "running" }
     : status === "paused"
       ? { text: `已暂停${progress !== null ? ` · ${progress}%` : ""}`, tone: "paused" }
       : failed

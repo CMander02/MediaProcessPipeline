@@ -277,7 +277,7 @@ function SplitViewResult({ contentKey }: { contentKey?: string }) {
     const load = async () => {
       if (platform.isNative) {
         const repository = createArchiveRepository(platform)
-        const items = await repository.list()
+        const items = await repository.list(true)
         const archive = items.find((item) => item.content_key === contentKey || item.path === contentKey) ?? null
         return { archive, task_id: archive?.task_id ?? null }
       }

@@ -96,7 +96,7 @@ async def test_polish_giant_single_cue_preserves_text_timestamp_and_speaker(monk
     from app.core import model_router
     from app.services.analysis.transcript_outputs import _parse_srt, _split_speaker_prefix
     monkeypatch.setattr(model_router, "resolve_llm_binding", lambda *a, **kw: SimpleNamespace(
-        provider="local", request_kwargs={"ctx": 16384, "max_new_tokens": 4096}))
+        provider="local", configured=True, request_kwargs={"ctx": 16384, "max_new_tokens": 4096}))
     service = llm.LLMService()
     body = "这是完整的一句话，保留全部正文。" * 1000 + "结尾。"
     srt = "1\n00:00:01,000 --> 00:10:02,000\n[SPEAKER_00] " + body

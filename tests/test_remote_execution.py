@@ -54,6 +54,161 @@ def test_claim_is_exclusive_and_oldest_first(setup):
         execution.poll("another", capacity=True)
 
 
+def test_download_ahead_resends_lost_claim_and_skips_local_sources(setup, tmp_path):
+    runtime, store, client = setup
+    first = waiting(store)
+    file = tmp_path / "local.wav"
+    file.write_bytes(b"audio")
+    uploaded = waiting(store, str(file))
+    urls = [waiting(store) for _ in range(5)]
+    primary = execution.poll("desktop", capacity=True)["task"]
+    assert primary["id"] == str(first.id)
+    assert execution.poll("desktop", capacity=False) == {}  # legacy worker
+    seen = [primary["options"][execution.KEY]["attempt"]]
+
+    def prefetch():
+        return client.post("/api/execution/poll", json={
+            "worker_id": runtime.remote_worker_id,
+            "capacity": False, "prefetch_attempts": seen,
+        })
+
+    for expected in urls[:4]:
+        claim = prefetch().json()["task"]
+        assert claim["id"] == str(expected.id)
+        assert prefetch().json()["task"] == claim
+        seen.append(claim["options"][execution.KEY]["attempt"])
+    assert prefetch().status_code == 422
+    assert execution.poll("desktop", prefetch_attempts=seen) == {}
+    assert store.get(uploaded.id).status == TaskStatus.QUEUED
+    assert store.get(urls[-1].id).status == TaskStatus.QUEUED
+    assert execution.poll("desktop", capacity=True)["task"]["id"] == str(first.id)
+
+
+@pytest.mark.asyncio
+async def test_busy_worker_downloads_urls_and_reconnects_each_attempt(setup, monkeypatch):
+    import httpx
+    from app.services import remote_task_worker as wm
+
+    runtime, store, _ = setup
+    runtime.remote_execution_enabled = False
+    runtime.remote_server_url = "https://cloud.example"
+    runtime.max_download_concurrency = 2
+    local = Task(task_type=TaskType.PIPELINE, source="local.wav")
+    assigned = [
+        Task(task_type=TaskType.PIPELINE, source=f"https://example.com/{i}",
+             options={execution.KEY: {"attempt": str(i)}})
+        for i in range(3)
+    ]
+    submitted, commands, reported, claims = [], [], [], []
+
+    class Queue:
+        active_task_ids = {local.id}
+        gpu_task_id = local.id
+        download_count = 0
+        pending_count = 0
+
+        async def submit(self, task_id):
+            submitted.append(task_id)
+
+        def get_queue_snapshot(self):
+            return list(submitted)
+
+        async def pause(self, task_id):
+            commands.append(task_id)
+            return True
+
+    def respond(request):
+        body = json.loads(request.content)
+        assert not body["capacity"]
+        if body.get("state"):
+            attempt = body["state"]["attempt"]
+            reported.append(attempt)
+            return httpx.Response(
+                200, json={"command": "paused" if attempt == "0" else "processing"}
+            )
+        claims.append(body["prefetch_attempts"])
+        return httpx.Response(200, json={"task": assigned[len(claims)-1].model_dump(mode="json")})
+
+    queue = Queue()
+    monkeypatch.setattr(wm, "get_task_queue", lambda: queue)
+    monkeypatch.setattr(wm, "remote_httpx_client_kwargs", lambda _: {"trust_env": False})
+    original = httpx.AsyncClient
+    monkeypatch.setattr(wm.httpx, "AsyncClient", lambda **kw:
+                        original(**kw, transport=httpx.MockTransport(respond)))
+    await wm.RemoteTaskWorker().tick(runtime)
+    assert submitted == [t.id for t in assigned[:2]]
+    assert claims == [[], ["0"]]
+    await wm.RemoteTaskWorker().tick(runtime)
+    assert reported == ["0", "1"]
+    assert commands == [assigned[0].id]
+    assert submitted == [t.id for t in assigned]
+    assert claims[-1] == ["1"]
+    assert store.get(assigned[0].id).options[execution.ORIGIN]["settled"]
+    assert not store.get(assigned[1].id).options[execution.ORIGIN].get("settled")
+
+
+@pytest.mark.asyncio
+async def test_upload_retry_does_not_block_next_archive_or_url_download(
+    setup, tmp_path, monkeypatch,
+):
+    from app.services import remote_task_worker as wm
+
+    runtime, store, _ = setup
+    runtime.remote_execution_enabled = False
+    runtime.remote_server_url = "https://cloud.example"
+    runtime.max_download_concurrency = 1
+    finished = []
+    for index in range(2):
+        directory = tmp_path / f"finished-{index}"
+        directory.mkdir()
+        (directory / "metadata.json").write_text("{}", encoding="utf-8")
+        task = Task(
+            task_type=TaskType.PIPELINE,
+            status=TaskStatus.COMPLETED,
+            source=f"https://example.com/video-{index}",
+            result={"output_dir": str(directory)},
+            options={
+                execution.ORIGIN: {"attempt": str(index), "server_url": runtime.remote_server_url}
+            },
+        )
+        store.save(task)
+        finished.append(task)
+    next_url = Task(task_type=TaskType.PIPELINE, source="https://example.com/next",
+                    options={execution.KEY: {"attempt": "next"}})
+    queue = Mock(
+        active_task_ids=set(),
+        gpu_task_id=None,
+        pending_count=0,
+        download_count=0,
+        submit=AsyncMock(),
+    )
+    uploads = []
+
+    async def upload(self, task, *args):
+        uploads.append(task.id)
+        if task.id == finished[0].id:
+            raise RuntimeError("first upload failed")
+
+    def respond(request):
+        body = json.loads(request.content)
+        if body["state"]:
+            return httpx.Response(200, json={"command": "processing"})
+        assert body["capacity"] is False
+        assert set(body["prefetch_attempts"]) == {"0", "1"}
+        return httpx.Response(200, json={"task": next_url.model_dump(mode="json")})
+
+    monkeypatch.setattr(wm, "get_task_queue", lambda: queue)
+    monkeypatch.setattr(wm.RemoteArchiveUploadService, "_upload", upload)
+    monkeypatch.setattr(
+        wm, "remote_httpx_client_kwargs", lambda _: {"transport": httpx.MockTransport(respond)}
+    )
+    with pytest.raises(RuntimeError, match="first upload failed"):
+        await wm.RemoteTaskWorker().tick(runtime)
+    queue.submit.assert_awaited_once_with(next_url.id)
+    assert uploads == [t.id for t in finished]
+    assert not store.get(finished[0].id).options[execution.ORIGIN].get("settled")
+
+
 def test_remote_archive_name_fits_linux_utf8_component():
     name = sync._safe_archive_name("长中文标题🎥" * 40)
     assert len(name.encode("utf-8")) <= 200
@@ -248,7 +403,7 @@ async def test_worker_reconnects_before_restarting_and_obeys_cancel(setup, monke
         async def pause(self, task_id): commands.append(("pause", task_id))
     queue = Queue()
     monkeypatch.setattr(worker_module, "get_task_queue", lambda: queue)
-    monkeypatch.setattr(worker_module, "httpx_client_kwargs", lambda _: {"trust_env": False})
+    monkeypatch.setattr(worker_module, "remote_httpx_client_kwargs", lambda _: {"trust_env": False})
     reply = {"command": "processing"}
     requests = []
     def handle(request):
@@ -359,7 +514,7 @@ async def test_worker_result_upload_respects_media_policy(
     if default_media is not None:
         worker_settings.remote_sync_include_media = default_media
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=client.app)) as server_client:
-        monkeypatch.setattr(remote_archive_upload, "httpx_client_kwargs", lambda _: {
+        monkeypatch.setattr(remote_archive_upload, "remote_httpx_client_kwargs", lambda _: {
             "transport": httpx.ASGITransport(app=client.app),
         })
         await RemoteTaskWorker().upload_result(

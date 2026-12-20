@@ -3,6 +3,7 @@ import { createArchiveRepository } from "@/repositories/archive-repository"
 import type { ArchiveItem } from "@/repositories/archive-types"
 import { usePlatform } from "@/platform/use-platform"
 import { api } from "@/lib/api"
+import { useOnline } from "@/hooks/use-app-access-context"
 import type { LibraryFolder } from "@/lib/library-types"
 import { archiveCacheScope, archiveServerKey, rememberArchiveWorkspace } from "@/lib/archive-cache-scope"
 
@@ -58,6 +59,7 @@ export function preloadThumbnails(
 
 export function useArchives(lite = true, enabled = true) {
   const platform = usePlatform()
+  const online = useOnline()
   const [, updateIdentity] = useState(0)
   const repository = useMemo(() => createArchiveRepository(platform), [platform])
   const cacheKey = `${archiveCacheScope()}:${platform.kind}:${lite ? "lite" : "full"}`
@@ -87,9 +89,8 @@ export function useArchives(lite = true, enabled = true) {
       archiveCache.set(cacheKey, items)
       if (activeKey.current !== cacheKey) return
       setArchives(items)
-      preloadThumbnails(items)
+      if (online) preloadThumbnails(items)
       setError(null)
-      if (platform.isNative && !silent) repository.triggerSync()
     } catch (e) {
       setError(String(e))
     } finally {
@@ -98,7 +99,7 @@ export function useArchives(lite = true, enabled = true) {
         if (showInitialLoader) setLoading(false)
       }
     }
-  }, [cacheKey, lite, enabled, platform.isNative, repository])
+  }, [cacheKey, lite, enabled, online, repository])
 
   const removeArchive = useCallback((path: string) => {
     setArchives((current) => {
@@ -140,17 +141,13 @@ export function useArchives(lite = true, enabled = true) {
   useEffect(() => {
     if (!platform.isNative) return
     const reload = () => void refresh(true)
-    const resume = () => {
-      repository.triggerSync()
-      void refresh(true)
-    }
     window.addEventListener("mpp:offline-library-change", reload)
-    window.addEventListener("mpp:app-resume", resume)
+    window.addEventListener("mpp:app-resume", reload)
     return () => {
       window.removeEventListener("mpp:offline-library-change", reload)
-      window.removeEventListener("mpp:app-resume", resume)
+      window.removeEventListener("mpp:app-resume", reload)
     }
-  }, [platform.isNative, refresh, repository])
+  }, [platform.isNative, refresh])
 
   return { archives, loading, error, refresh, removeArchive }
 }

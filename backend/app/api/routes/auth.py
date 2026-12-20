@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from app.core.compute_device import detect_compute_capabilities
+from app.core.compute_device import detect_host_capabilities
 from app.core.security import (
     SESSION_COOKIE_NAME,
     constant_time_token_matches,
@@ -84,14 +84,14 @@ async def auth_logout(request: Request, response: Response):
 
 
 @router.get("/capabilities")
-async def capabilities(request: Request):
+async def capabilities(request: Request, include_compute: bool = True):
     settings = get_runtime_settings()
     local = is_local_request(request)
     filesystem = filesystem_access_allowed(request, settings)
-    return {
+    result = {
         "mode": "local" if local else "remote",
+        "required": bool(settings.api_token),
         "authenticated": request_is_authenticated(request, settings.api_token),
-        "compute_capabilities": (await run_in_threadpool(detect_compute_capabilities)).as_dict(),
         "url_submission": True,
         "workflow_version": 2,
         "browser_file_upload": True,
@@ -103,3 +103,10 @@ async def capabilities(request: Request):
         "open_local_folder": filesystem,
         "archive_mutation": True,
     }
+    # Phones never choose local compute devices. Their access check can finish
+    # without waiting for a server-side accelerator probe.
+    if include_compute:
+        result["compute_capabilities"] = (
+            await run_in_threadpool(detect_host_capabilities)
+        ).as_dict()
+    return result

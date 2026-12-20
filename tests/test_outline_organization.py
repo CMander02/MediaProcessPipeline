@@ -85,3 +85,108 @@ def test_heading_article_outlines_keep_three_levels():
         "- 论点\n  - 依据\n    - 限制",
         "- 结论",
     ]
+
+
+def flat_sample(count):
+    return "\n".join(
+        f"- 第{i}条事实 [00:{i // 60:02}:{i % 60:02}]" for i in range(count)
+    )
+
+
+def test_independent_entries_keep_source_order_without_inventing_semantic_links():
+    calls = []
+
+    async def call(prompt, **kwargs):
+        calls.append(prompt)
+        return '{"groups":[]}'
+
+    source = flat_sample(12)
+    result, report = asyncio.run(organize_outline(source, call))
+    assert len(calls) == 1
+    assert report["status"] == "independent" and report["range_navigation"]
+    assert len(outline_blocks(result)) == 3
+    assert [
+        line[2:] for line in result.splitlines() if line.startswith("  ")
+    ] == source.splitlines()
+    assert "→" in result
+    assert asyncio.run(organize_outline(result, call))[0] == result
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("count", [4, 6, 9, 10])
+def test_small_flat_outline_is_grouped_once(count):
+    calls = []
+
+    async def call(prompt, **kwargs):
+        calls.append(prompt)
+        return json.dumps({"groups": [
+            {"title": "背景", "first": 1, "last": 2},
+            {"title": "解决办法", "first": 3, "last": count},
+        ]})
+
+    source = flat_sample(count)
+    result, report = asyncio.run(organize_outline(source, call))
+    assert len(calls) == 1
+    assert report["status"] == "organized"
+    assert not report["reviewed"]
+    assert [
+        line[2:] for line in result.splitlines() if line.startswith("  ")
+    ] == source.splitlines()
+    assert asyncio.run(organize_outline(result, call))[0] == result
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("count,budget", [(4, 9000), (9, 9000), (11, 512), (125, 512)])
+def test_bad_response_or_tiny_context_keeps_order_and_adds_navigation(count, budget):
+    async def call(*args, **kwargs):
+        return json.dumps({"groups": [
+            {"title": f"主题{i}", "first": i, "last": i} for i in range(1, count + 1)
+        ]})
+
+    source = flat_sample(count)
+    result, report = asyncio.run(organize_outline(source, call, budget=budget))
+    assert report["status"] == "fallback" and report["range_navigation"]
+    assert 2 <= len(outline_blocks(result)) <= 10
+    leaves = [line.strip() for line in result.splitlines() if "[00:" in line]
+    assert leaves == source.splitlines()
+    assert not any("[00:" in block.splitlines()[0] for block in outline_blocks(result))
+
+
+def test_bad_review_preserves_the_valid_plan():
+    async def call(prompt, **kwargs):
+        if "Review this draft" in prompt:
+            return '{"groups":[]}'
+        return json.dumps(plan())
+
+    result, report = asyncio.run(organize_outline(flat_sample(12), call))
+    assert len(outline_blocks(result)) == 2
+    assert report["status"] == "organized" and not report["reviewed"]
+
+
+def test_short_topic_extraction_avoids_an_extra_request(monkeypatch):
+    from app.services.analysis.grounded_outline import TOPICAL_OUTLINE_SCHEMA
+    from app.services.analysis.llm import LLMService
+
+    calls = []
+
+    async def call(prompt, *, system_prompt, response_schema, **kwargs):
+        calls.append(prompt)
+        assert response_schema == TOPICAL_OUTLINE_SCHEMA
+        assert "topic" in system_prompt
+        return json.dumps({"points": [
+            {"topic": topic, "title": f"事实{i}", "quote": f"原文{i}", "evidence_ids": [i]}
+            for i, topic in enumerate(["起因", "起因", "措施", "措施", "起因", "起因"], 1)
+        ]})
+
+    svc = LLMService()
+    monkeypatch.setattr(svc, "_call", call)
+    srt = "\n\n".join(
+        f"{i}\n00:00:0{i},000 --> 00:00:0{i},500\n原文{i}" for i in range(1, 7)
+    )
+    result = asyncio.run(svc.mindmap(srt))
+    tree = mindmap_markdown_to_timed_tree(result)
+    assert len(calls) == 1
+    assert [group["title"] for group in tree["children"]] == ["起因", "措施", "起因"]
+    assert [line.strip() for line in result.splitlines() if line.startswith("  ")] == [
+        f"- 事实{i} [00:00:0{i},000 - 00:00:0{i},500]" for i in range(1, 7)
+    ]

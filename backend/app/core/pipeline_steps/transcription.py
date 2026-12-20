@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import re
+import sys
 import threading
 from pathlib import Path
 from typing import Any
@@ -75,9 +76,8 @@ def _release_uvr_gpu_resources() -> None:
         log_event(logger, logging.WARNING, "gpu.uvr.release_failed", error=e)
 
     try:
-        import torch
-
-        if torch.cuda.is_available():
+        torch = sys.modules.get("torch")
+        if torch is not None and torch.cuda.is_initialized():
             torch.cuda.empty_cache()
             log_event(logger, logging.INFO, "gpu.cuda_cache.cleared")
     except Exception as e:
@@ -563,6 +563,7 @@ async def transcribe(ctx: PipelineContext) -> None:
                                 timestamp_mode=ctx.task.options.get("asr_timestamp_mode"),
                                 hotwords=asr_hotwords,
                                 audio_processing_flow=ctx.task.options.get("audio_processing_flow"),
+                                api_flow=bool(ctx.task.options.get("api_flow")),
                                 diarization_audio_path=ctx.audio_path,
                                 progress_callback=_on_asr_progress,
                                 workflow=ctx.task.options.get("workflow"),

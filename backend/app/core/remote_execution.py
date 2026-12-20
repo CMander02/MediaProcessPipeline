@@ -6,7 +6,6 @@ import time
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
-from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
@@ -20,6 +19,7 @@ logger = logging.getLogger(__name__)
 
 KEY = "_remote_execution"
 ORIGIN = "_remote_origin"
+MAX_PREFETCH_DOWNLOADS = 4
 _TEXT_RESULT_FILES = (
     "transcript.srt", "transcript_polished.srt", "transcript_polished.md",
     "summary.md", "mindmap.md", "detail.md", "source.md",
@@ -56,10 +56,11 @@ def worker_identity(settings) -> str:
     return settings.remote_worker_id.strip() or f"desktop-{socket.gethostname() or 'mpp'}"[:128]
 
 
-@lru_cache(maxsize=1)
 def host_capabilities() -> dict:
-    from app.core.compute_device import detect_compute_capabilities
-    return detect_compute_capabilities().as_dict()
+    from app.core.compute_device import detect_host_capabilities
+
+    # The device cache upgrades after the first Torch task. Do not retain an old report.
+    return detect_host_capabilities().as_dict()
 
 
 def worker_metadata(settings) -> dict:
@@ -196,7 +197,10 @@ def defer(task):
     return True
 
 
-def poll(worker_id, state=None, capacity=False, *, worker_name="", platform="", compute_capabilities=None):
+def poll(
+    worker_id, state=None, capacity=False, *, worker_name="", platform="",
+    compute_capabilities=None, prefetch_attempts: list[str] | None = None,
+):
     settings = get_runtime_settings()
     if (not settings.remote_execution_enabled or worker_id == "local"
             or settings.remote_worker_id and worker_id != settings.remote_worker_id):
@@ -240,14 +244,27 @@ def poll(worker_id, state=None, capacity=False, *, worker_name="", platform="", 
                 current.error = state.get("error")
             _save_task_row(conn, current)
             return {"command": str(current.status)}
-        if owned:
+        prefetch = prefetch_attempts is not None and not capacity
+        if owned and not prefetch:
             return {"task": owned[0].model_dump(mode="json")} if capacity else {}
-        if capacity:
+        if prefetch:
+            # Re-deliver an unacknowledged claim before issuing another one.
+            # A timeout after commit must never reserve an unbounded backlog.
+            for task in owned:
+                if task.options[KEY]["attempt"] not in prefetch_attempts:
+                    if task.source.lower().startswith(("http://", "https://")):
+                        return {"task": task.model_dump(mode="json")}
+                    return {}
+            if len(owned) >= MAX_PREFETCH_DOWNLOADS + 1:
+                return {}
+        if capacity or prefetch:
             nodes = _nodes(conn)
             for task in store.list_by_statuses([TaskStatus.QUEUED]):
                 marker = task.options.get(KEY, {})
                 if "waiting_since" not in marker or marker.get("fallback") or marker.get("attempt"):
                     continue
+                if prefetch and not task.source.lower().startswith(("http://", "https://")):
+                    continue  # Keep source-file transfers on the ordinary idle path.
                 if _eligible_target(task, settings, nodes, now) not in {None, worker_id}:
                     continue
                 task.options[KEY] = {**marker, "worker_id": worker_id,

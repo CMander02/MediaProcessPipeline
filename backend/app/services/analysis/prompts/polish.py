@@ -40,7 +40,9 @@ _POLISH_STATIC_PREFIX = """你是专业的字幕校对编辑。请根据上下�
    请主动完成断句和标点恢复，让相邻正文拼接后可以自然阅读
 3. 主动整理语气词和卡顿：删去没有语义作用的“呃、那个、就是说”等填充词；
    合并口吃、起句卡顿和无意义的连续重复；说话人立即自我纠正时保留纠正后的完整意思
-   例如“我我觉得，呃，明天，不，后天交付”整理为“我觉得后天交付”。结合语义识别被放弃的起句和立即纠正，保留最终确定的信息
+   例如“我我觉得，呃，明天，不，后天交付”整理为“我觉得后天交付”。
+   同一条内明确改口时，删掉被否定的旧值和改口提示，最终值只写一次。
+   “全程四公里，我说错了，是五公里”整理为“全程五公里”。比较不同方案、前后变化或回答他人提问时保留原有对照
 4. 保持原意和说话者风格
 5. 说话人标签遵循本片段约束：若输入包含说话人标签则原样保留，若无则禁止新增任何 [SPEAKER]、人物名或角色前缀
 6. **不要**合并或拆分字幕条目；输入有 N 条，输出就必须有 N 条，且 index 与输入一一对应
@@ -54,6 +56,7 @@ _POLISH_STATIC_PREFIX = """你是专业的字幕校对编辑。请根据上下�
 11. 每个 index 只校对自己的原文。一个句子跨条目时，在原位置保留各片段，只按上下文加标点。
     不把后一句移到前一句，不重复补全同一句话。保留否定词（如「沒有」「不」「not」）和数字。
     人名、产品名和技术缩写有多种可能时保留原词，禁止凭常识补全版本号或猜测姓名
+12. 输出前通读相邻条目，核对时间、频率、计量单位和否定范围。保留自然说法，避免把口语改写成残句
 
 ## 连续短字幕的标点示例（仅演示，条目边界保持不变）
 输入：
@@ -84,6 +87,7 @@ def get_polish_prompt(
     speaker_ids: list[str] | None = None,
     timeline_context: str = "",
     gist: str = "",
+    user_hotwords: list[str] | None = None,
 ) -> str:
     """
     Generate the polish prompt with context from analysis phase.
@@ -94,7 +98,16 @@ def get_polish_prompt(
     """
     topics_str = ", ".join(main_topics) if main_topics else "未知"
     keywords_str = ", ".join(keywords) if keywords else "未知"
-    nouns_str = ", ".join(proper_nouns) if proper_nouns else "未知"
+    nouns = ", ".join(proper_nouns) if proper_nouns else "未知"
+    vocabulary = f"专有名词（请保持一致拼写）: {nouns}"
+    if user_hotwords:
+        inferred = [word for word in proper_nouns or [] if word not in user_hotwords]
+        vocabulary = (
+            f"自动提取的候选词: {', '.join(inferred) or '无'}\n"
+            f"- 用户提供的热词（仅作拼写依据）: {', '.join(user_hotwords)}\n"
+            "- 字幕中已有同音或近音词，且语境相符时，优先采用用户提供的写法。"
+            "自动提取的主旨和候选词可能沿用识别错误。不得凭热词新增内容或改变原意。"
+        )
     entity_lines = []
     for entity in entities or []:
         canonical = str(entity.get("canonical") or "").strip()
@@ -117,7 +130,7 @@ def get_polish_prompt(
 - 内容类型: {content_type}
 - 主要话题: {topics_str}
 - 关键词: {keywords_str}
-- 专有名词（请保持一致拼写）: {nouns_str}
+- {vocabulary}
 
 ## 规范实体表
 {entities_str}

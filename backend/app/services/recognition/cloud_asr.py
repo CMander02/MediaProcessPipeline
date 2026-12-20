@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import math
 import tempfile
+import wave
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable
@@ -21,6 +23,8 @@ from app.core.settings import get_runtime_settings
 from app.core.workspace_lifecycle import run_in_thread
 from app.models import TranscriptSegment
 from app.services.recognition.chunking import ASRChunker, AudioChunk
+
+logger = logging.getLogger(__name__)
 
 
 def _segments(payload: dict, chunk: AudioChunk) -> tuple[list[dict], str | None]:
@@ -93,6 +97,7 @@ def _upload_limits(binding: ASRBinding) -> tuple[float, int]:
     # ffmpeg exports mono 16 kHz, signed 16-bit PCM. Leave space for the WAV header.
     seconds = min(
         float(config.get("max_chunk_sec") or 30), float(params.get("max_duration_sec") or 3600),
+        300 if config.get("timestamp_mode") == "qwen_forced" else 3600,
         (max_bytes - 2048) // 32000,
     )
     if not math.isfinite(seconds) or seconds < 1:
@@ -100,10 +105,140 @@ def _upload_limits(binding: ASRBinding) -> tuple[float, int]:
     return seconds, max_bytes
 
 
+def _pause_chunks(spans: list[AudioChunk], duration: float, limit: float) -> list[AudioChunk]:
+    """Retain all audio. Prefer a pause in the last 40% of each upload window."""
+    # Quantize each pause once. Rounding the two ends of a window separately
+    # can make a 30-second request 16 samples too long at a half-ms midpoint.
+    total_ms = math.ceil(round(duration * 1000, 6))
+    limit_ms = max(1, int(limit * 1000))
+    pauses = (
+        round((a.end + b.start) * 500)
+        for a, b in zip(spans, spans[1:]) if a.end < b.start
+    )
+    pause = next(pauses, None)
+    chunks = []
+    start = 0
+    while total_ms - start > limit_ms:
+        boundary = min(start + limit_ms, total_ms - min(1000, limit_ms // 3))
+        cut = boundary
+        while pause is not None and pause <= boundary:
+            if pause >= start + 0.6 * limit_ms:
+                cut = pause
+            pause = next(pauses, None)
+        chunks.append(AudioChunk(start / 1000, cut / 1000))
+        start = cut
+    chunks.append(AudioChunk(start / 1000, total_ms / 1000))
+    return chunks
+
+
+def _plan_chunks(chunker: ASRChunker, audio: Path, binding: ASRBinding, seconds: float):
+    strategy = binding.chunk_strategy or "ffmpeg"
+    if binding.provider == "siliconflow" and strategy in {"auto", "vad"}:
+        path = chunker.silero_onnx_model_path
+        if path and Path(path).is_file():
+            # Native sherpa supports Silero exports with separate h/c states
+            # as well as single-state models. It streams long recordings.
+            try:
+                spans = chunker.sherpa_vad_chunks(
+                    audio, model_path=path, max_duration=seconds, min_silence_duration=0.2,
+                )
+                if strategy == "vad":
+                    return spans, "sherpa_vad"
+                duration = chunker.probe_duration(audio)
+                return _pause_chunks(spans, duration, seconds), "pause"
+            except (RuntimeError, OSError, ValueError, ImportError) as exc:
+                if strategy == "vad":
+                    raise
+                logger.warning(
+                    "SiliconFlow VAD unavailable, using fixed chunks (%s)", type(exc).__name__
+                )
+        if strategy == "auto":
+            strategy = "ffmpeg"
+    chunks = chunker.chunks(
+        audio, strategy=strategy, max_duration=seconds, allow_fallback=strategy != "vad",
+    )
+    # Avoid a separate request for a few trailing samples. Keep the rest of
+    # the fixed-size windows and never cross a VAD gap.
+    if binding.provider == "siliconflow" and strategy == "ffmpeg" and len(chunks) > 1:
+        previous, last = chunks[-2:]
+        if last.end - last.start < min(1.0, seconds / 2):
+            cut = round((previous.start + last.end) / 2, 3)
+            chunks[-2:] = [AudioChunk(previous.start, cut), AudioChunk(cut, last.end)]
+    # Some VAD implementations return one full clip for a silent recording.
+    bounded = []
+    for part in chunks:
+        if part.end - part.start > seconds + 0.001:
+            bounded.extend(chunker._split_evenly(part, seconds))
+        else:
+            bounded.append(part)
+    return bounded, strategy
+
+
+def _align_transcript(
+    audio: Path, segments: list[dict], language: str | None, config: dict, progress,
+):
+    """Align cached text locally. A failure here must not cause a repeat API charge."""
+    from app.core.compute_device import supports_model_residency
+    from app.services.recognition.alignment import get_qwen_forced_aligner
+    from app.services.recognition.pcm import load_mono_16k
+    from app.services.recognition.sherpa_onnx_asr import _merge_timed_units
+
+    samples = load_mono_16k(audio)
+    aligner = get_qwen_forced_aligner()
+    utterances = [row for row in segments if any(ch.isalnum() for ch in row["text"])]
+    if not utterances:
+        return segments
+    audios = [
+        (samples[round(row["start"] * 16000):round(row["end"] * 16000)], 16000)
+        for row in utterances
+    ]
+    keep = False
+    try:
+        units = aligner.align_batch(
+            audios, [row["text"] for row in utterances], language or "auto",
+            model_path=config["aligner_model_path"], device=config["aligner_device"],
+            progress_callback=progress,
+        )
+        if len(units) != len(utterances) or not all(units):
+            raise RuntimeError("时间戳对齐不完整，已保留云端识别断点")
+        aligned = []
+        batches = iter(units)
+        for row in segments:
+            if not any(ch.isalnum() for ch in row["text"]):
+                aligned.append(row)
+                continue
+            merged = _merge_timed_units(
+                next(batches), offset=row["start"], end_bound=row["end"], pause_sec=0.28,
+            )
+            if not merged:
+                raise RuntimeError("时间戳对齐没有返回文字，已保留云端识别断点")
+            for cue in merged:
+                cue["end"] = min(cue["end"], row["end"])
+                if cue["start"] < row["start"] or cue["end"] <= cue["start"]:
+                    raise RuntimeError("对齐时间戳超出音频分段，已保留云端识别断点")
+            aligned.extend(merged)
+        keep = supports_model_residency(probe=False)
+        return aligned
+    finally:
+        if not keep:
+            aligner.release()
+
+
 async def _post_chunk(
     client: httpx.AsyncClient, binding: ASRBinding, wav: Path, verbose: bool,
     on_retry: Callable[[float], None],
 ) -> dict:
+    # On the hosted SenseVoice endpoint 399 samples return HTTP 500, while
+    # 400 are accepted. Do not retry a deterministic short-input failure.
+    if (
+        binding.provider == "siliconflow"
+        and binding.model == "FunAudioLLM/SenseVoiceSmall"
+        and urlsplit(binding.request_kwargs["endpoint"]).hostname == "api.siliconflow.cn"
+        and wav.stat().st_size < 4096
+    ):
+        with wave.open(str(wav), "rb") as audio:
+            if audio.getnframes() * 1000 < audio.getframerate() * 25:
+                raise ValueError("SenseVoiceSmall 音频不足 25 毫秒，请合并到相邻片段")
     params = binding.request_kwargs.get("default_params") or {}
     headers = {"Authorization": f"Bearer {binding.api_key}"} if binding.api_key else {}
     for attempt in range(3):
@@ -175,11 +310,12 @@ class CloudASRService:
         seconds, max_bytes = _upload_limits(binding)
         settings = get_runtime_settings()
         chunker = ASRChunker(silero_onnx_model_path=settings.sherpa_vad_model_path)
-        strategy = binding.chunk_strategy or "ffmpeg"
-        chunks = await run_in_thread(
-            chunker.chunks, audio, strategy=strategy, max_duration=seconds,
-            allow_fallback=strategy != "vad",
-        )
+        forced = config.get("timestamp_mode") == "qwen_forced"
+        if forced and not await run_in_thread(Path(config["aligner_model_path"]).is_dir):
+            raise RuntimeError("Qwen3 ForcedAligner 模型目录不存在，请先检查路径")
+        chunks, strategy = await run_in_thread(_plan_chunks, chunker, audio, binding, seconds)
+        if not chunks or any(c.end <= c.start or c.end - c.start > seconds + 0.001 for c in chunks):
+            raise ValueError("音频分段时长无效，请检查音频或切分设置")
         stat = audio.stat()
         # No API key, headers, query string or media bytes in the checkpoint.
         address = urlsplit(url)
@@ -243,10 +379,22 @@ class CloudASRService:
                             "language": detected, "timestamp_source": timestamp_source,
                         }, ensure_ascii=False))
         progress(f"已完成 {completed} 个音频片段")
+        if forced and segments:
+            def report(done, total):
+                if progress_callback:
+                    progress_callback({"phase": "aligning", "progress": done / max(1, total),
+                                       "message": f"正在本地对齐云端文字 {done}/{total}"})
+
+            report(0, len(segments))
+            segments = await run_in_thread(
+                _align_transcript, audio, segments, detected, config, report
+            )
+            timestamp_source = "qwen_forced"
         return {
             "language": detected or "unknown", "segments": segments, "model": binding.model,
             "timestamp_source": timestamp_source,
-            "metadata": {"chunk_count": completed, "max_chunk_sec": seconds},
+            "metadata": {"chunk_count": completed, "max_chunk_sec": seconds,
+                         "max_file_bytes": max_bytes, "chunk_strategy": strategy},
         }
 
     def to_segments(self, result: dict[str, Any]) -> list[TranscriptSegment]:

@@ -903,6 +903,12 @@ def resolve_asr_binding(
             "aligner_model_path": rt.qwen3_aligner_model_path,
             "aligner_device": rt.aligner_device,
         }
+        if draft := _clean_text(rt.llama_asr_dflash_model_path):
+            config.update(
+                binary_path=_clean_text(rt.llama_asr_dflash_binary_path),
+                dflash_model_path=draft,
+                ggml_backend_path=_clean_text(rt.llama_asr_dflash_backend_path),
+            )
         reason = validate_llama_asr_config(config)
         return ASRBinding(
             provider=provider, source=source, model=model_path, language=language,
@@ -995,6 +1001,25 @@ def resolve_asr_binding(
     strategy = _normalize_provider(
         options.get("asr_chunk_strategy") or getattr(rt, f"{provider}_asr_chunk_strategy", "ffmpeg")
     )
+    timing = {}
+    if provider == "siliconflow":
+        # A local recognizer's alignment preference must not pull a GPU model
+        # into the API-only workflow. Hybrid alignment is an explicit choice.
+        mode = _clean_text(
+            options.get("asr_timestamp_mode") or rt.siliconflow_asr_timestamp_mode
+        ).lower()
+        if options.get("api_flow"):
+            mode = "auto"
+            strategy = "ffmpeg"
+        elif mode == "vad":
+            strategy = "vad"
+        timing["timestamp_mode"] = mode
+        if mode == "qwen_forced":
+            timing.update(
+                aligner_model_path=rt.qwen3_aligner_model_path, aligner_device=rt.aligner_device
+            )
+            if not rt.qwen3_aligner_model_path:
+                reason = reason or "请配置 Qwen3 ForcedAligner 模型目录，或选择接口时间戳"
     diarize = bool(
         diarization_enabled and rt.pyannote_model_path
         and not options.get("disable_diarization", False) and not options.get("api_flow", False)
@@ -1013,6 +1038,7 @@ def resolve_asr_binding(
             "diarize": diarize,
             "num_speakers": num_speakers,
             "default_params": defaults,
+            **timing,
         },
     )
 

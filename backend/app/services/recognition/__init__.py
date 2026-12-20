@@ -95,11 +95,14 @@ async def transcribe_audio(
     diarization_audio_path: str | None = None,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
     workflow: dict[str, bool] | None = None,
+    api_flow: bool = False,
 ) -> dict[str, Any]:
     """Transcribe audio with the configured ASR provider and optionally write an SRT file."""
     from app.core.model_router import resolve_asr_binding
 
     options: dict[str, Any] = {}
+    if api_flow:
+        options["api_flow"] = True
     if workflow is not None:
         options["workflow"] = workflow
     if provider:
@@ -131,7 +134,13 @@ async def transcribe_audio(
         update = dict(update)
         # Reserve the last fifth of transcription for full-audio diarization.
         # Otherwise ASR reaches 100%, then the task jumps back to 0%.
-        if binding.diarize and provider_id != "moss_cpp":
+        if (provider_id == "siliconflow" and not binding.diarize
+                and binding.request_kwargs.get("timestamp_mode") == "qwen_forced"):
+            value = max(0.0, min(1.0, float(update.get("progress") or 0.0)))
+            update["progress"] = (
+                0.7 + 0.3 * value if update.get("phase") == "aligning" else 0.7 * value
+            )
+        elif binding.diarize and provider_id != "moss_cpp":
             value = max(0.0, min(1.0, float(update.get("progress") or 0.0)))
             phase = update.get("phase")
             if phase == "diarizing":

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gc
+import importlib.util
 import logging
 import os
 from dataclasses import dataclass
@@ -10,7 +11,7 @@ from pathlib import Path
 from threading import RLock
 from typing import Any
 
-from app.core.compute_device import detect_compute_capabilities, resolve_compute_device
+from app.core.compute_device import detect_host_capabilities, resolve_compute_device
 from app.services.recognition.sherpa_catalog import SherpaModelSpec
 
 logger = logging.getLogger(__name__)
@@ -21,11 +22,10 @@ def _prepare_windows_cuda_dlls() -> None:
     """Expose the CUDA and cuDNN DLLs bundled with PyTorch to ONNX Runtime."""
     if os.name != "nt" or _dll_directory_handles:
         return
-    try:
-        import torch
-    except ImportError:
+    spec = importlib.util.find_spec("torch")
+    if spec is None or not spec.origin:
         return
-    torch_lib = Path(torch.__file__).resolve().parent / "lib"
+    torch_lib = Path(spec.origin).resolve().parent / "lib"
     if torch_lib.is_dir():
         _dll_directory_handles.append(os.add_dll_directory(str(torch_lib)))
 
@@ -146,7 +146,9 @@ class SherpaRuntime:
 
     @staticmethod
     def _provider_candidates(device: str) -> tuple[str, ...]:
-        resolved = resolve_compute_device(device or "auto", "sherpa_onnx", detect_compute_capabilities())
+        resolved = resolve_compute_device(
+            device or "auto", "sherpa_onnx", detect_host_capabilities(),
+        )
         return ("cuda", "cpu") if device == "auto" and resolved == "cuda" else (resolved,)
 
     @staticmethod

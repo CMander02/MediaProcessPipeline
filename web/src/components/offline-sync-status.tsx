@@ -12,7 +12,7 @@ import { usePlatform } from "@/platform/use-platform"
 
 export function OfflineSyncStatus({ compact = false }: { compact?: boolean }) {
   const platform = usePlatform()
-  const { online, authExpired } = useAppAccess()
+  const { online, authExpired, checkingConnection, editConnection } = useAppAccess()
   const { status, refresh, syncNow, clear, rebuild } = useOfflineSync()
   const [busy, setBusy] = useState<"sync" | "clear" | "rebuild" | null>(null)
   const progress = status.totalBytes > 0
@@ -38,33 +38,41 @@ export function OfflineSyncStatus({ compact = false }: { compact?: boolean }) {
     }
   }
 
-  const label = authExpired
-    ? "访问令牌已失效"
+  const label = checkingConnection
+    ? "正在连接，可阅读本机资料"
+    : authExpired
+    ? "访问令牌已失效，可离线阅读"
     : status.syncing
       ? status.message || `正在同步 ${status.completedFiles}/${status.totalFiles}`
       : status.lastError
         ? "同步等待重试"
         : online
-          ? `${status.archiveCount} 份资料已离线可用`
-          : `${status.archiveCount} 份离线资料`
+          ? `${status.archiveCount} 份资料可离线阅读`
+          : `离线 · 本机有 ${status.archiveCount} 份资料`
 
   if (compact) {
     return (
-      <div className="flex min-h-9 items-center gap-2 rounded-lg border bg-card px-3 py-1.5 text-xs text-muted-foreground">
+      <div className="flex min-h-11 items-center gap-2 rounded-lg bg-muted/60 pl-3 pr-1 text-xs text-muted-foreground">
         <HugeiconsIcon
           icon={status.syncing ? Loading03Icon : Download01Icon}
           className={cn("size-4 shrink-0", status.syncing && "animate-spin")}
         />
-        <span className="min-w-0 flex-1 truncate">{label}</span>
-        {status.syncing && <Progress value={progress} className="h-1.5 w-20" />}
-        <Button
-          className="h-7 px-2.5 text-xs"
-          variant="ghost"
-          disabled={!online || status.syncing || busy !== null || authExpired}
-          onClick={() => void run("sync")}
-        >
-          同步
-        </Button>
+        <span role="status" className="min-w-0 flex-1 truncate">{label}</span>
+        {online && status.syncing && <Progress value={progress} className="h-1.5 w-16" />}
+        {online ? (
+          <Button
+            className="h-11 px-3 text-xs text-primary"
+            variant="ghost"
+            disabled={status.syncing || busy !== null}
+            onClick={() => void run("sync")}
+          >
+            同步
+          </Button>
+        ) : !checkingConnection && (
+          <Button className="h-11 px-3 text-xs text-primary" variant="ghost" onClick={editConnection}>
+            {authExpired ? "更新令牌" : "连接设置"}
+          </Button>
+        )}
       </div>
     )
   }

@@ -2,35 +2,69 @@
 from __future__ import annotations
 
 import base64
-from concurrent.futures import ThreadPoolExecutor, as_completed
 import io
 import logging
-from pathlib import Path
 import re
+import struct
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
 from typing import Any, Callable
 from unicodedata import category
 
 import httpx
 
 from app.core.compute_device import (
-    detect_compute_capabilities,
+    detect_host_capabilities,
     resolve_compute_device,
     supports_model_residency,
 )
 from app.services.analysis.local_llm_runtime import LocalLlamaCppRuntime
+from app.services.recognition.alignment import start_aligner_import
 from app.services.recognition.chunking import ASRChunker, AudioChunk
 from app.services.recognition.sherpa_onnx_asr import (
-    SherpaOnnxASRService, _merge_timed_units, _remove_hotword_echoes,
+    SherpaOnnxASRService,
+    _merge_timed_units,
+    _remove_hotword_echoes,
 )
 
 logger = logging.getLogger(__name__)
 
 
+def _validate_dflash_pair(model: Path, draft: Path) -> str:
+    """Check the small, pre-tokenizer metadata used by the Qwen ASR DFlash build."""
+
+    def header(path: Path) -> bytes:
+        with path.open("rb") as source:
+            return source.read(65536).partition(b"tokenizer.ggml.tokens")[0]
+
+    def has_uint32(data: bytes, key: bytes, value: int) -> bool:
+        # GGUF v3: uint64 string length, key, UINT32 type (4), uint32 value.
+        return struct.pack("<Q", len(key)) + key + struct.pack("<II", 4, value) in data
+
+    target, spec = header(model), header(draft)
+    if not all(data.startswith(b"GGUF\x03\0\0\0") for data in (target, spec)):
+        return "Qwen3-ASR DFlash requires GGUF v3 target and draft models"
+    if not (
+        has_uint32(spec, b"dflash.asr_causal", 1) and has_uint32(spec, b"dflash.block_size", 8)
+    ):
+        return "DFlash requires a causal Qwen3-ASR draft with block size 8"
+    for width in (1024, 2048):
+        if has_uint32(target, b"qwen3vl.embedding_length", width) and has_uint32(
+            spec, b"dflash.embedding_length", width
+        ):
+            return ""
+    return "DFlash draft must match the Qwen3-ASR target (0.6B or 1.7B)"
+
+
 def validate_llama_asr_config(config: dict[str, Any]) -> str:
     try:
-        LocalLlamaCppRuntime._resolve_binary(str(config.get("binary_path") or ""))
+        draft = config.get("dflash_model_path")
+        binary = str(config.get("binary_path") or "").strip()
+        if draft and not Path(binary).is_file():
+            return "Configure llama_asr_dflash_binary_path with a Qwen3-ASR DFlash build"
+        LocalLlamaCppRuntime._resolve_binary(binary)
         for key in ("model_path", "mmproj_path"):
             if not str(config.get(key) or "").strip() or not Path(config[key]).expanduser().is_file():
                 return f"Qwen3-ASR {key} does not exist: {config.get(key) or '(empty)'}"
@@ -39,9 +73,20 @@ def validate_llama_asr_config(config: dict[str, Any]) -> str:
             return "llama.cpp ASR supports auto, vad, or qwen_forced timestamps"
         if mode in {"auto", "qwen_forced"} and (not config.get("aligner_model_path") or not Path(config["aligner_model_path"]).is_dir()):
             return "Qwen3 ForcedAligner model directory is required"
+        if draft:
+            for key in ("dflash_model_path", "ggml_backend_path"):
+                if config.get(key) and not Path(config[key]).expanduser().is_file():
+                    return f"Qwen3-ASR {key} does not exist: {config[key]}"
+            return _validate_dflash_pair(
+                Path(config["model_path"]).expanduser(), Path(draft).expanduser(),
+            )
     except (RuntimeError, OSError) as exc:
         return str(exc)
     return ""
+
+
+def _has_alignment_text(text: str) -> bool:
+    return any(not char.isspace() and not category(char).startswith("P") for char in text)
 
 
 def parse_asr_text(raw: str, language: str | None = None) -> tuple[str, str]:
@@ -111,7 +156,7 @@ class LlamaCppASRService:
             raise ValueError(f"Unsupported ASR chunk strategy: {strategy}")
         prepared = time.monotonic()
         parallel = max(1, min(16, int(config.get("parallel") or 8)))
-        caps = detect_compute_capabilities()
+        caps = detect_host_capabilities()
         device = resolve_compute_device(
             str(config.get("device") or "auto"), "llama_cpp", caps,
         )
@@ -122,6 +167,12 @@ class LlamaCppASRService:
             "alias": "Qwen3-ASR", "keepalive_sec": asr_keepalive, "cache_type": "f16", "cache_ram": 0,
         }
         results: list[list[tuple[AudioChunk, str, str]] | None] = [None] * len(chunks)
+        # Qwen GGUF has no word timestamps. Only overlap imports when there
+        # are multiple waves of work and a transcript actually needs alignment.
+        use_aligner = config.get("timestamp_mode", "auto") in {"auto", "qwen_forced"}
+        prepare_aligner = use_aligner and len(chunks) > parallel
+        pending_import = None
+
         def wav_bytes(chunk: AudioChunk) -> bytes:
             out = io.BytesIO()
             sf.write(out, samples[round(chunk.start * 16000):round(chunk.end * 16000)], 16000, format="WAV", subtype="PCM_16")
@@ -175,8 +226,14 @@ class LlamaCppASRService:
                     try:
                         for completed, future in enumerate(as_completed(futures), 1):
                             index = futures[future]
-                            results[index] = future.result()
+                            decoded = future.result()
+                            results[index] = decoded
                             progress(completed, len(chunks), f"已转写 {completed}/{len(chunks)} 段（{parallel} 路并发）")
+                            if prepare_aligner and completed < len(chunks) and any(
+                                _has_alignment_text(text) for _, text, _ in decoded
+                            ):
+                                pending_import = start_aligner_import()
+                                prepare_aligner = False
                     except Exception:
                         infer_failed = True
                         for future in futures:
@@ -201,16 +258,15 @@ class LlamaCppASRService:
                     segments.append({"start": chunk.start, "end": chunk.end, "text": text})
         segments, echoes_removed = _remove_hotword_echoes(segments, tuple(hotwords or []))
         timestamp_source = "vad" if strategy in {"vad", "auto", "sherpa_vad"} else "fixed"
-        # Qwen GGUF returns text without word timestamps; auto must align it.
-        if config.get("timestamp_mode", "auto") in {"auto", "qwen_forced"}:
-            from app.services.recognition.alignment import get_qwen_forced_aligner
+        if use_aligner:
             from app.core.paths import get_workspace_paths
+            from app.services.recognition.alignment import get_qwen_forced_aligner
             aligned = []
             aligner = get_qwen_forced_aligner()
             alignable: list[tuple[int, dict[str, Any]]] = []
             for i, segment in enumerate(segments):
                 text = segment["text"]
-                if all(char.isspace() or category(char).startswith("P") for char in text):
+                if not _has_alignment_text(text):
                     logger.info(
                         "Skipping punctuation-only alignment segment %d at %.3f-%.3fs",
                         i + 1, segment["start"], segment["end"],
@@ -219,6 +275,9 @@ class LlamaCppASRService:
                 alignable.append((i, segment))
             align_failed = False
             try:
+                if alignable and pending_import is not None:
+                    progress(0, len(alignable), "正在加载时间戳对齐组件", "aligning")
+                    pending_import.result()
                 if hasattr(aligner, "align_batch") and alignable:
                     batch_audios = [
                         (samples[round(seg["start"] * 16000):round(seg["end"] * 16000)], 16000)

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ResultTitleTarget } from "@/components/app-shell/result-title-target"
 import { ResultPageComplete } from "./result-page-complete"
@@ -16,7 +16,10 @@ const archive: ArchiveItem = {
 }
 vi.mock("@/platform/use-platform", () => ({ usePlatform: () => mocks.platform }))
 vi.mock("@/repositories/archive-repository", () => ({ createArchiveRepository: () => ({ get: mocks.get, readFile: mocks.readFile, listPage: async () => ({ archives: [], total: 0, workspace_id: "reading" }) }) }))
-vi.mock("@/hooks/use-app-access-context", () => ({ useAppAccess: () => ({ capabilities: { archive_mutation: true }, online: true }) }))
+vi.mock("@/hooks/use-app-access-context", () => ({
+  useAppAccess: () => ({ capabilities: { archive_mutation: true }, online: true }),
+  useOnline: () => true,
+}))
 vi.mock("@/hooks/use-archives", () => ({ useArchives: () => ({ archives: mocks.archives, refresh: mocks.refresh }) }))
 vi.mock("@/hooks/use-preferences", () => ({ usePreferences: () => ({ prefs: {}, update: mocks.updatePrefs }) }))
 vi.mock("@/hooks/use-task-sse", () => ({ useTaskSSE: vi.fn() }))
@@ -108,6 +111,6 @@ it("renders a Zhihu note body once and provides its summary separately", async (
   await screen.findByText("重点")
   expect(screen.getAllByText("重点")).toHaveLength(1)
   expect(screen.queryByRole("tab", { name: "正文" })).toBeNull()
-  expect(container.querySelectorAll(".katex")).toHaveLength(1)
+  await waitFor(() => expect(container.querySelectorAll(".katex")).toHaveLength(1), { timeout: 5000 })
   expect(container.querySelector("strong")?.textContent).toBe("重点")
 })

@@ -15,12 +15,35 @@ from app.services.analysis.llm import (  # noqa: E402
     mindmap_markdown_without_timestamps,
 )
 from app.services.analysis.mindmap_outputs import (  # noqa: E402
+    _auto_chapter_batches,
     _chapter_key,
     _compose_chapter_mindmap,
     _split_segments_by_chapters,
 )
 from app.services.analysis.prompts.mindmap import get_mindmap_prompt  # noqa: E402
 from app.services.analysis.text_locale import normalize_chinese_script  # noqa: E402
+
+
+@pytest.mark.parametrize("length", [0, 1, 80, 81, 161, 288, 1201])
+def test_auto_chapters_cover_each_subtitle_exactly_once(length):
+    rows = [
+        {"index": i, "text": f"第{i}条。", "timestamp": f"{i} --> {i + 1}"}
+        for i in range(length)
+    ]
+    batches = _auto_chapter_batches(rows)
+    assert [cue for batch in batches for cue in batch] == rows
+    assert all(batch for batch in batches)
+    if len(batches) > 1:
+        sizes = [len(batch) for batch in batches]
+        assert max(sizes) - min(sizes) <= 1
+
+
+def test_auto_chapters_keep_the_answer_with_its_question_at_a_cut():
+    rows = [{"text": "讲解", "timestamp": f"{i} --> {i + 1}"} for i in range(160)]
+    rows[79]["text"] = "明天会开放吗？"
+    rows[80]["text"] = "明天不开放。"
+    batches = _auto_chapter_batches(rows)
+    assert [len(batch) for batch in batches] == [81, 79]
 
 
 def test_runtime_settings_can_disable_video_detail_generation():

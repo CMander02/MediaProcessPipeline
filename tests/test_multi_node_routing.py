@@ -241,7 +241,7 @@ async def test_worker_reports_stable_identity_hardware_and_name(setup, monkeypat
     runtime.remote_server_url = "https://server.example"
     runtime.remote_worker_name = "Portable Mac"
     monkeypatch.setattr(worker_module, "get_task_queue", lambda: Mock(active_task_ids=set(), pending_count=0))
-    monkeypatch.setattr(worker_module, "httpx_client_kwargs", lambda _: {"trust_env": False})
+    monkeypatch.setattr(worker_module, "remote_httpx_client_kwargs", lambda _: {"trust_env": False})
     requests = []
     def handle(request):
         requests.append(json.loads(request.content))

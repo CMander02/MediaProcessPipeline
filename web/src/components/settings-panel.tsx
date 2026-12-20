@@ -53,7 +53,7 @@ const groupIcons = {
 
 export function SettingsPanel() {
   const platform = usePlatform()
-  const { online, capabilities } = useAppAccess()
+  const { online, capabilities, refresh } = useAppAccess()
   const workflowVersion = capabilities?.workflow_version
   const [settings, setSettings] = useState<Settings | null>(null)
   const latestSettings = useRef<Settings | null>(null)
@@ -84,6 +84,12 @@ export function SettingsPanel() {
   const narrow = useMediaQuery("(width < 768px)")
   const phone = useMediaQuery(PHONE_SETTINGS_QUERY)
   const onlyMobile = platform.isNative || phone
+  const torchPending = !capabilities?.compute_capabilities || capabilities.compute_capabilities.torch_checked === false
+  useEffect(() => {
+    // A task may have verified the runtimes since the app first connected.
+    if (online && !onlyMobile && activeGroupId === "pipeline" && torchPending) void refresh()
+  }, [activeGroupId, online, onlyMobile, refresh, torchPending])
+
   const scrollRef = useRef<HTMLDivElement>(null)
   const stickyRef = useRef<HTMLDivElement>(null)
   const anchorNav = useRef<HTMLElement>(null)
