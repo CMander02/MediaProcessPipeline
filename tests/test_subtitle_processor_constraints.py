@@ -1,21 +1,16 @@
 from __future__ import annotations
 
 import json
-import sys
-from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.models import MediaMetadata  # noqa: E402
-from app.services.analysis import llm as llm_module  # noqa: E402
-from app.services.analysis.llm import LLMService  # noqa: E402
-from app.services.analysis.source_context import (  # noqa: E402
+from app.models import MediaMetadata
+from app.services.analysis import llm as llm_module
+from app.services.analysis.llm import LLMService
+from app.services.analysis.source_context import (
     build_deterministic_source_context,
 )
-from app.services.recognition.subtitle_processor import process_subtitles  # noqa: E402
+from app.services.recognition.subtitle_processor import process_subtitles
 
 
 @pytest.mark.asyncio

@@ -1,12 +1,6 @@
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.services.recognition.quality import assess_asr_text, filter_asr_segments  # noqa: E402
+from app.services.recognition.quality import assess_asr_text, filter_asr_segments
 
 
 def test_asr_quality_isolates_repetition_and_keeps_normal_speech():

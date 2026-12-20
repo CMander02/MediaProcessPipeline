@@ -2,7 +2,6 @@ import base64
 import io
 from pathlib import Path
 import struct
-import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -11,7 +10,6 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from app.services.recognition import llama_cpp_asr as module
 from app.core.model_router import resolve_asr_binding
 from app.core.settings import RuntimeSettings

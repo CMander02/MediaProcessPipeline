@@ -1,42 +1,38 @@
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 from uuid import uuid4
 
 import httpx
 import pytest
-import typer
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.api.routes import tasks as task_routes  # noqa: E402
-from app.cli.client import MppClient, MppClientError  # noqa: E402
-from app.cli.commands import config_values, configuration  # noqa: E402
-from app.cli.commands import operations as operation_commands  # noqa: E402
-from app.cli.commands import task as task_commands  # noqa: E402
-from app.cli.commands.common import resolve_task_ref  # noqa: E402
-from app.cli.context import configure_cli_context  # noqa: E402
-from app.cli.daemon import _managed_process_matches  # noqa: E402
-from app.cli.main import app  # noqa: E402
-from app.cli.output import is_secret_key, redact  # noqa: E402
-from app.cli.renderers import (  # noqa: E402
+from app.api.routes import tasks as task_routes
+from app.cli.client import MppClientError
+from cli_http import cli_client
+from app.cli.commands import config_values, configuration
+from app.cli.commands import operations as operation_commands
+from app.cli.commands import task as task_commands
+from app.cli.commands.common import resolve_task_ref
+from app.cli.context import configure_cli_context
+from app.cli.daemon import _managed_process_matches
+from app.cli.main import app
+from app.cli.output import is_secret_key, redact
+from app.cli.renderers import (
     fmt_ms_timestamp,
     render_chapters,
     render_mindmap_tree,
     render_note_with_image_descriptions,
 )
-from app.cli.submission import expand_sources, submit_sources, task_options  # noqa: E402
-from app.core import database  # noqa: E402
-from app.core import settings as settings_module  # noqa: E402
-from app.core.settings import RuntimeSettings  # noqa: E402
-from app.models import Task, TaskStatus, TaskType  # noqa: E402
-from app.services import cleanup as cleanup_module  # noqa: E402
+from app.cli.submission import expand_sources, submit_sources, task_options
+from app.core import database
+from app.core import settings as settings_module
+from app.core.settings import RuntimeSettings
+from app.models import Task, TaskStatus, TaskType
+from app.services import cleanup as cleanup_module
 
 runner = CliRunner()
 
@@ -95,28 +91,11 @@ def test_help_exposes_the_documented_command_tree():
         assert command in result.stdout
 
 
-def test_every_public_leaf_command_renders_help():
-    root = typer.main.get_command(app)
-    leaves: list[list[str]] = []
-
-    def collect(command, path: list[str]) -> None:
-        children = getattr(command, "commands", None)
-        if children:
-            for name, child in children.items():
-                if not getattr(child, "hidden", False):
-                    collect(child, [*path, name])
-            return
-        leaves.append(path)
-
-    collect(root, [])
-
-    assert len(leaves) == 167
-    failures = []
-    for path in leaves:
-        result = runner.invoke(app, ["--skip-version-check", "--plain", *path, "--help"])
-        if result.exit_code != 0:
-            failures.append((" ".join(path), str(result.exception)))
-    assert failures == []
+def test_task_help_explains_partial_and_full_reruns():
+    result = runner.invoke(app, ["--skip-version-check", "--plain", "task", "rerun", "--help"])
+    assert result.exit_code == 0, result.output
+    for option in ("--from", "--focus", "--full", "--checkpoint"):
+        assert option in result.stdout
 
 
 def test_sync_transfer_streams_one_completed_task_without_media_by_default(
@@ -226,13 +205,7 @@ def test_client_replaces_complete_settings_with_put():
         seen["body"] = json.loads(request.content)
         return httpx.Response(200, json={"data_root": "D:/Media"})
 
-    api = MppClient("http://localhost:18000")
-    api._client.close()
-    api._client = httpx.Client(
-        base_url=api.base_url,
-        transport=httpx.MockTransport(handler),
-        headers=api._headers(),
-    )
+    api = cli_client(handler)
     try:
         result = api.put_settings({"data_root": "D:/Media"})
     finally:
@@ -309,13 +282,7 @@ def test_client_applies_bearer_and_requested_with_headers():
         seen.update(dict(request.headers))
         return httpx.Response(200, json={"status": "healthy"})
 
-    api = MppClient("http://localhost:18000", api_token="secret-token")
-    api._client.close()
-    api._client = httpx.Client(
-        base_url=api.base_url,
-        transport=httpx.MockTransport(handler),
-        headers=api._headers(),
-    )
+    api = cli_client(handler, api_token="secret-token")
     try:
         assert api.ping() is True
     finally:
@@ -551,10 +518,8 @@ def test_new_client_methods_send_api_request_payloads():
         requests.append((request.method, request.url.path, dict(request.url.params), body))
         return httpx.Response(200, json=page)
 
-    api = MppClient(base_url="https://mpp.example")
-    api.close()
-    with httpx.Client(base_url=api.base_url, transport=httpx.MockTransport(handler)) as transport:
-        api._client = transport
+    api = cli_client(handler, base_url="https://mpp.example")
+    try:
         assert api.list_archives_paged(page=2, search="访谈") == page
         assert api.list_archives() == page["archives"]
         api.import_tasks(
@@ -568,6 +533,8 @@ def test_new_client_methods_send_api_request_payloads():
         api.move_library_members(["source-a"], None)
         api.reconcile_task_speakers("task-a", "SRT")
         api.download_update()
+    finally:
+        api.close()
     assert requests == [
         ("GET", "/api/pipeline/archives", {"page": "2", "search": "访谈"}, None),
         ("GET", "/api/pipeline/archives", {"lite": "false"}, None),

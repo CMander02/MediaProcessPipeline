@@ -1,15 +1,11 @@
 import hashlib
 import json
-import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.core import pipeline as pipeline_core  # noqa: E402
-from app.core.model_router import resolve_asr_binding  # noqa: E402
-from app.core.settings import RuntimeSettings  # noqa: E402
-from app.models import Task, TaskType  # noqa: E402
+from app.core import pipeline as pipeline_core
+from app.core.model_router import resolve_asr_binding
+from app.core.settings import RuntimeSettings
+from app.models import Task, TaskType
 
 
 def _install_fake_sherpa_model(root: Path, model_id: str = "qwen3-asr-1.7b-onnx") -> Path:

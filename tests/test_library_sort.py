@@ -2,7 +2,7 @@ from datetime import datetime
 import json
 from uuid import uuid4
 
-from test_library_folders import api, folder  # noqa: F401 - shared isolated API fixture
+from library_api import api as api, folder
 from app.core import database
 from app.core.content_identity import task_content_key
 from app.models.task import Task, TaskStatus, TaskType

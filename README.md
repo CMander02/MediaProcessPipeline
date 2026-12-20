@@ -219,6 +219,24 @@ cd backend && uv run python run.py --reload
 cd web && npm run dev              # :5173
 ```
 
+### 运行测试
+
+在仓库根目录运行。完整检查共用 5 分钟，超时会报错。成功时只显示各项耗时，加 `-v` 可查看详细输出。
+
+```bash
+uv run --no-sync scripts/verify.py --all
+```
+
+完整检查并行运行后端、桌面端、Android 单元测试和 Web 检查。Web 检查包含版本、ESLint、Vitest、类型检查和生产构建。每个后端测试进程使用独立的临时资料库。外部模型调用使用预设响应。
+
+首次准备开发环境时安装 Python 的 `dev` 依赖，并在 `web/`、`desktop/` 各执行一次 `npm ci`。已有开发环境只缺并行测试插件时，运行 `uv pip install "pytest-xdist>=3.6,<4"`。`--no-sync` 会保留当前环境中的可选推理依赖。
+
+媒体、浏览器和 Android 测试分别需要 FFmpeg、Playwright Chromium（`uv run --no-sync playwright install chromium`）、JDK 21 和 Android SDK 36。首次安装依赖的时间另计。
+
+- 只查一个模块可用 `uv run --no-sync scripts/verify.py --area backend`，也可选 `web`、`desktop` 或 `android`。
+- 只测一个文件可用 `uv run --no-sync pytest tests/test_queue_download_ahead.py`。
+- 提交前运行 `python scripts/verify.py --staged`，在独立副本中检查暂存的改动。
+
 ## API 端点
 
 ### 任务管理

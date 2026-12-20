@@ -2,15 +2,12 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
-
-from app.core.paths import get_workspace_paths, reset_workspace_paths  # noqa: E402
-from app.services.transcript_search import TranscriptSearchService, parse_cues  # noqa: E402
+from app.core.paths import get_workspace_paths, reset_workspace_paths
+from app.services.transcript_search import TranscriptSearchService, parse_cues
 
 
 def _srt(*cues: tuple[str, str]) -> str:

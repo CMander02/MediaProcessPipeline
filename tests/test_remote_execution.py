@@ -1,15 +1,12 @@
 from pathlib import Path
 import json
-import sys
 from unittest.mock import AsyncMock, Mock
-from uuid import UUID
 
 import httpx
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from app.core import database, remote_execution as execution, settings as settings_module
 from app.core.settings import RuntimeSettings
 from app.models import Task, TaskStatus, TaskType

@@ -1,15 +1,11 @@
 import json
-import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.api.routes import settings as settings_route  # noqa: E402
-from app.core import settings as core_settings  # noqa: E402
+from app.api.routes import settings as settings_route
+from app.core import settings as core_settings
 
 
 @pytest.fixture

@@ -1,4 +1,3 @@
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -6,7 +5,6 @@ from unittest.mock import Mock
 import httpx
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend'))
 from app.services.ingestion.platform.bilibili import api, auth, dash, login
 
 

@@ -1,13 +1,10 @@
 """Root command registration dispatches through the shared CLI context."""
 
 import json
-import sys
-from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from app.cli.client import MppClientError
 from app.cli.commands import execution
 from app.cli.context import get_cli_context

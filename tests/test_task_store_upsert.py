@@ -1,13 +1,9 @@
 from __future__ import annotations
 
 import sqlite3
-import sys
 from datetime import datetime, timedelta
-from pathlib import Path
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 from app.core import database
 from app.models import Task, TaskStatus, TaskType

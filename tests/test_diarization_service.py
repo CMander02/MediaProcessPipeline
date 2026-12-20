@@ -2,22 +2,29 @@ import json
 import shutil
 import subprocess
 import sys
-from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.models import TranscriptSegment  # noqa: E402
-from app.services import recognition  # noqa: E402
-from app.services.recognition.diarization import DiarizationService  # noqa: E402
+from app.models import TranscriptSegment
+from app.services import recognition
+from app.services.recognition.diarization import DiarizationService
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg is required for AAC decoding")
-def test_diarization_decodes_m4a_with_ffmpeg(tmp_path):
-    import torch
+def test_diarization_decodes_stereo_aac_when_soundfile_cannot_read_it(tmp_path, monkeypatch):
+    import soundfile as sf
+
+    def unsupported(*args, **kwargs):
+        raise sf.LibsndfileError(1)
+
+    # The code under test ends at the tensor boundary. Decode and resample actual AAC.
+    def tensor(samples):
+        return SimpleNamespace(unsqueeze=lambda axis: np.expand_dims(samples, axis))
+
+    monkeypatch.setattr(sf, "info", unsupported)
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(from_numpy=tensor))
 
     audio = tmp_path / "测试 🎧.m4a"
     subprocess.run(
@@ -42,8 +49,8 @@ def test_diarization_decodes_m4a_with_ffmpeg(tmp_path):
     assert decoded["sample_rate"] == 16000
     assert decoded["waveform"].shape[0] == 1
     assert 32000 <= decoded["waveform"].shape[1] < 33000
-    assert torch.isfinite(decoded["waveform"]).all()
-    assert decoded["waveform"].abs().max() > 0.01
+    assert np.isfinite(decoded["waveform"]).all()
+    assert np.abs(decoded["waveform"]).max() > 0.01
 
 
 def test_assign_speakers_uses_largest_global_turn_overlap():
@@ -142,6 +149,7 @@ def test_diarization_reports_batch_progress_and_clamps_final_batch(tmp_path, mon
     audio_path = tmp_path / "audio.wav"
     audio_path.write_bytes(b"audio")
     service = DiarizationService()
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: False)))
     updates = []
 
     def pipeline(audio, *, hook, **kwargs):
@@ -274,43 +282,44 @@ async def test_transcribe_audio_runs_global_diarization_on_original_audio(
     )
 
 
-def test_m4a_diarization_uses_ffmpeg_when_soundfile_cannot_decode(tmp_path, monkeypatch):
-    import numpy as np
-    import soundfile as sf
-    import subprocess
-    def unsupported(*a, **kw):
-        raise sf.LibsndfileError(1)
-    monkeypatch.setattr(sf, 'read', unsupported)
-    samples = np.array([.1, .2, .3], dtype=np.float32)
-    def decode(args, **kwargs):
-        assert args[args.index('-ar') + 1] == '16000'
-        assert args[args.index('-ac') + 1] == '1'
-        return SimpleNamespace(returncode=0, stdout=samples.tobytes(), stderr=b'')
-    monkeypatch.setattr(subprocess, 'run', decode)
-    result = DiarizationService._load_audio(tmp_path / '录音.m4a')
-    assert result['sample_rate'] == 16000
-    np.testing.assert_allclose(result['waveform'].numpy(), samples[None, :])
+def test_speaker_limit_preserves_main_voices_and_absorbs_outliers(monkeypatch):
+    from app.services.recognition.speaker_clustering import with_known_count_clustering
 
+    # Supply predictable labels at the model boundary. Exercise MPP's real
+    # clustering and speaker cap, including the case of more voices than requested.
+    class Clustering:
+        def __init__(self, **params):
+            self.metric = "cosine"
+            self.max_num_embeddings = 1000
+            self.constrained_assignment = False
 
+        def parameters(self, instantiated):
+            return {"threshold": 0.3}
 
-def test_known_count_preserves_main_voices_and_absorbs_small_outliers():
-    import numpy as np
-    from app.services.recognition.speaker_clustering import merge_to_known_count
-    vectors = np.array([[1., 0., 0.]] * 90 + [[0., 1., 0.]] * 40
-                       + [[0.8, 0.1, 0.4]] * 3 + [[0.1, 0.8, -0.4]] * 2)
-    labels = np.array([0] * 90 + [1] * 40 + [2] * 3 + [3] * 2)
+        def instantiate(self, params):
+            assert params["threshold"] == 0.3
+            return self
+
+        def cluster(self, embeddings, min_clusters, max_clusters, num_clusters=None):
+            return np.repeat([0, 1, 2, 3], [40, 30, 4, 3])
+
+    monkeypatch.setitem(sys.modules, "pyannote.audio.pipelines.clustering",
+                        SimpleNamespace(AgglomerativeClustering=Clustering))
+    wrapped = with_known_count_clustering(Clustering())
+    vectors = np.array([[1., 0., 0.]] * 40 + [[0., 1., 0.]] * 30
+                       + [[0.8, 0.1, 0.4]] * 4 + [[0.1, 0.8, -0.4]] * 3)
     original = vectors.copy()
-    assigned = merge_to_known_count(vectors, labels, 2)
-    assert len(set(assigned)) == 2
-    assert len(set(assigned[:90])) == len(set(assigned[90:130])) == 1
-    assert assigned[0] != assigned[90]
-    assert set(assigned[130:133]) == {assigned[0]}
-    assert set(assigned[133:]) == {assigned[90]}
-    np.testing.assert_equal(vectors, original)
+    for minimum in (1, 2):
+        assigned = wrapped.cluster(vectors, min_clusters=minimum, max_clusters=2)
+        assert len(set(assigned)) == 2
+        assert len(set(assigned[:40])) == len(set(assigned[40:70])) == 1
+        assert assigned[0] != assigned[40]
+        assert set(assigned[70:74]) == {assigned[0]}
+        assert set(assigned[74:]) == {assigned[40]}
+        np.testing.assert_equal(vectors, original)
 
 
 def test_absorb_micro_clusters_absorbs_close_outlier_and_keeps_distinct_voice():
-    import numpy as np
     from app.services.recognition.speaker_clustering import absorb_micro_clusters
 
     vectors = np.array(
@@ -324,22 +333,3 @@ def test_absorb_micro_clusters_absorbs_close_outlier_and_keeps_distinct_voice():
     assert set(merged[120:122]) == {0}
     assert set(merged[122:]) == {3}
     assert set(merged) == {0, 1, 3}
-
-
-def test_known_count_clustering_caps_at_max_clusters():
-    import numpy as np
-    from pyannote.audio.pipelines.clustering import AgglomerativeClustering
-    from app.services.recognition.speaker_clustering import with_known_count_clustering
-
-    base = AgglomerativeClustering(metric="cosine").instantiate(
-        {"threshold": 0.3, "method": "centroid", "min_cluster_size": 1}
-    )
-    wrapped = with_known_count_clustering(base)
-    rng = np.random.default_rng(7)
-    emb = np.vstack([
-        np.tile([1.0, 0.0, 0.0], (30, 1)) + rng.normal(0, 0.01, (30, 3)),
-        np.tile([0.0, 1.0, 0.0], (30, 1)) + rng.normal(0, 0.01, (30, 3)),
-        np.tile([0.0, 0.0, 1.0], (4, 1)) + rng.normal(0, 0.01, (4, 3)),
-    ])
-    assigned = wrapped.cluster(emb, min_clusters=1, max_clusters=2, num_clusters=None)
-    assert len(set(assigned)) == 2

@@ -10,10 +10,7 @@ from types import SimpleNamespace
 import psutil
 import pytest
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.services.analysis import coding_plan_cli  # noqa: E402
+from app.services.analysis import coding_plan_cli
 
 
 @pytest.mark.parametrize("name", ["codex", "codex.exe"])

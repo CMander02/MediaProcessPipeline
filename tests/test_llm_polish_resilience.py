@@ -1,17 +1,12 @@
 import json
 import re
-import sys
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.services.analysis import llm as llm_module  # noqa: E402
-from app.services.analysis.llm import LLMService  # noqa: E402
-from app.services.analysis.transcript_outputs import (  # noqa: E402
+from app.services.analysis import llm as llm_module
+from app.services.analysis.llm import LLMService
+from app.services.analysis.transcript_outputs import (
     _polish_response_needs_punctuation,
 )
 

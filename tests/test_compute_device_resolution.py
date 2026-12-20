@@ -2,13 +2,10 @@
 
 import sys
 from types import SimpleNamespace
-from pathlib import Path
 
 import httpx
 import pytest
 from fastapi import FastAPI
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 from app.core.compute_device import ComputeCapabilities, resolve_compute_device
 from app.core.settings import RuntimeSettings

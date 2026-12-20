@@ -1,12 +1,9 @@
 import json
-import sys
-from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
-
 from app.services.analysis.grounded_outline import grounded_chapter_outline
+from app.services.analysis.long_text import byte_size
 
 
 @pytest.mark.asyncio
@@ -147,7 +144,6 @@ async def test_identical_quotes_do_not_bridge_distant_turns():
     result = await grounded_chapter_outline("测试", source, call)
     assert "确认开始 [00:00:01,000 - 00:00:02,000]" in result
     assert "确认结束 [00:03:00,000 - 00:03:01,000]" in result
-from app.services.analysis.long_text import byte_size
 
 
 @pytest.mark.asyncio

@@ -3,15 +3,11 @@ from __future__ import annotations
 import asyncio
 import json
 import shutil
-import sys
 import wave
-from pathlib import Path
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 from app.api.routes import settings as settings_api
 from app.core import settings

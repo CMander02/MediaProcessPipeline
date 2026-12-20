@@ -14,12 +14,10 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
-
-from app.api.routes import auth  # noqa: E402
-from app.core import compute_device as devices  # noqa: E402
-from app.core import remote_execution, settings  # noqa: E402
-from app.services.recognition import sherpa_runtime  # noqa: E402
+from app.api.routes import auth
+from app.core import compute_device as devices
+from app.core import remote_execution, settings
+from app.services.recognition import sherpa_runtime
 
 
 def test_daemon_import_and_idle_cleanup_leave_torch_unloaded(tmp_path):
@@ -29,6 +27,7 @@ import sys
 from app.core import settings
 settings._runtime_settings = settings.RuntimeSettings(data_root=sys.argv[1])
 import app.main
+assert "numpy" not in sys.modules
 from app.core import compute_device, remote_execution
 from app.core.pipeline_steps.transcription import _release_uvr_gpu_resources
 from app.services.recognition.alignment import get_qwen_forced_aligner

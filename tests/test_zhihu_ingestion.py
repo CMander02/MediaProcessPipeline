@@ -1,10 +1,4 @@
-import sys
-from pathlib import Path
-
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.services.ingestion.platform.zhihu import api as zhihu_api  # noqa: E402
+from app.services.ingestion.platform.zhihu import api as zhihu_api
 
 
 def test_zhihu_html_to_markdown_preserves_structure():

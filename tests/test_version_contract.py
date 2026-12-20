@@ -1,17 +1,15 @@
 from __future__ import annotations
 
-import sys
 import tomllib
 from pathlib import Path
 
 from typer.testing import CliRunner
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
+from app.cli.main import app as cli_app
+from app.core.config import get_settings
+from app.version import __version__
 
-from app.cli.main import app as cli_app  # noqa: E402
-from app.core.config import get_settings  # noqa: E402
-from app.version import __version__  # noqa: E402
+ROOT = Path(__file__).resolve().parent.parent
 
 
 def test_python_api_and_project_share_version():

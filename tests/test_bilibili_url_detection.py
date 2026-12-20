@@ -1,11 +1,6 @@
-import sys
 import urllib.error
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.services.ingestion import ytdlp  # noqa: E402
+from app.services.ingestion import ytdlp
 
 
 def test_bilibili_bvid_extraction_accepts_bilibili_inputs():

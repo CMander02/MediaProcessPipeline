@@ -1,11 +1,5 @@
-import sys
-from pathlib import Path
-
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.core.settings import RuntimeSettings  # noqa: E402
-from app.services.analysis._openai_client import make_async_openai_client  # noqa: E402
+from app.core.settings import RuntimeSettings
+from app.services.analysis._openai_client import make_async_openai_client
 
 
 def test_async_openai_client_honors_direct_network_setting(monkeypatch):

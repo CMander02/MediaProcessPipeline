@@ -1,12 +1,9 @@
 import json
-import sys
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from app.services.analysis import speaker_repair as repair
 from app.services.analysis.speaker_quality import finalize_speaker_quality
 

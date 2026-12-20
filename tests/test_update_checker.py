@@ -2,14 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import sys
 from pathlib import Path
 
 import httpx
 import pytest
 from fastapi import FastAPI
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 from app.api.routes import system as system_route
 from app.core import settings as settings_module
@@ -381,7 +378,7 @@ def test_cli_falls_back_on_connection_refused_but_preserves_explicit_remote_and_
 ):
     import json
 
-    from app.cli.client import MppClient
+    from cli_http import cli_client
     from app.cli.commands import system
     from app.cli.main import app
     from typer.testing import CliRunner
@@ -395,15 +392,7 @@ def test_cli_falls_back_on_connection_refused_but_preserves_explicit_remote_and_
             return httpx.Response(http_error, json={"detail": "requires token"})
         raise httpx.ConnectError("daemon is down", request=request)
 
-    def client():
-        api = MppClient()
-        api.close()
-        api._client = httpx.Client(
-            base_url=api.base_url, transport=httpx.MockTransport(respond)
-        )
-        return api
-
-    monkeypatch.setattr(system, "client", client)
+    monkeypatch.setattr(system, "client", lambda: cli_client(respond))
     runner = CliRunner()
     check = runner.invoke(app, ["--json", "update", "check", "--force"])
     assert check.exit_code == 0, check.output

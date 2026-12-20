@@ -2,13 +2,10 @@ from __future__ import annotations
 
 import json
 import sqlite3
-import sys
 from contextlib import closing
 from pathlib import Path
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 from app.core import database, settings
 from app.core.paths import LAYOUT_FILE, get_workspace_paths, reset_workspace_paths

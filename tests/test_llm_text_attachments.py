@@ -1,15 +1,20 @@
 import base64
 import sys
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
+from app.core.settings import RuntimeSettings
+from app.services.analysis.llm import LLMService
 
-from app.core.settings import RuntimeSettings  # noqa: E402
-from app.services.analysis.llm import LLMService  # noqa: E402
+
+@pytest.fixture
+def chat(monkeypatch):
+    # Inspect MPP's outbound protocol without loading a provider SDK or sending credentials.
+    create = AsyncMock(side_effect=AssertionError("Unexpected chat request"))
+    monkeypatch.setitem(sys.modules, "litellm", SimpleNamespace(acompletion=create))
+    return create
 
 
 def _settings(monkeypatch, provider, api_base=""):
@@ -51,11 +56,9 @@ def _responses_client(monkeypatch, *, status="completed", text='{"结果":"完�
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("api_base", ["", "https://api.openai.com", "https://api.openai.com/v1/"])
-async def test_official_openai_sends_complete_utf8_file_to_responses(monkeypatch, api_base):
+async def test_official_openai_sends_complete_utf8_file_to_responses(monkeypatch, chat, api_base):
     _settings(monkeypatch, "openai", api_base)
     create, captured = _responses_client(monkeypatch)
-    chat = AsyncMock(side_effect=AssertionError("Chat Completions should not be used"))
-    monkeypatch.setattr("litellm.acompletion", chat)
     prompt = '中文字幕🎬 "引号" & <正文>\n' * 10_000
 
     result = await LLMService()._call(prompt, system_prompt="输出 JSON", max_retries=5)
@@ -85,7 +88,7 @@ async def test_official_openai_sends_complete_utf8_file_to_responses(monkeypatch
     ("failed", "", "failed"),
     ("completed", "  ", "空正文"),
 ])
-async def test_openai_file_input_rejects_unfinished_results(monkeypatch, status, text, error):
+async def test_openai_file_input_rejects_unfinished_results(monkeypatch, chat, status, text, error):
     _settings(monkeypatch, "openai")
     _, captured = _responses_client(monkeypatch, status=status, text=text)
     with pytest.raises(RuntimeError, match=error):
@@ -94,18 +97,18 @@ async def test_openai_file_input_rejects_unfinished_results(monkeypatch, status,
 
 
 @pytest.mark.asyncio
-async def test_anthropic_sends_native_text_document_and_preserves_system_prompt(monkeypatch):
+async def test_anthropic_sends_native_text_document_and_preserves_system_prompt(monkeypatch, chat):
     _settings(monkeypatch, "anthropic")
-    create = AsyncMock(return_value=SimpleNamespace(
+    chat.side_effect = None
+    chat.return_value = SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content="# 导图\n- 内容"))],
-    ))
-    monkeypatch.setattr("litellm.acompletion", create)
+    )
     prompt = "完整文字🎬\n" * 10_000
 
     result = await LLMService()._call(prompt, system_prompt="输出 Markdown", stage="mindmap")
 
     assert result == "# 导图\n- 内容"
-    messages = create.call_args.kwargs["messages"]
+    messages = chat.call_args.kwargs["messages"]
     assert messages[0] == {"role": "system", "content": "输出 Markdown"}
     document, instruction = messages[1]["content"]
     assert document == {
@@ -119,7 +122,7 @@ async def test_anthropic_sends_native_text_document_and_preserves_system_prompt(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("provider", ["openai", "anthropic", "custom"])
-async def test_custom_endpoints_keep_existing_text_protocol(monkeypatch, provider):
+async def test_custom_endpoints_keep_existing_text_protocol(monkeypatch, chat, provider):
     rt = RuntimeSettings(**{
         "llm_provider": provider,
         f"{provider}_api_key": "test-key",
@@ -127,13 +130,13 @@ async def test_custom_endpoints_keep_existing_text_protocol(monkeypatch, provide
         **({"custom_model": "custom-model"} if provider == "custom" else {}),
     })
     monkeypatch.setattr("app.services.analysis.llm.get_runtime_settings", lambda: rt)
-    create = AsyncMock(return_value=SimpleNamespace(
+    chat.side_effect = None
+    chat.return_value = SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content="完成"))],
-    ))
-    monkeypatch.setattr("litellm.acompletion", create)
+    )
 
     assert await LLMService()._call("完整原文🎬", system_prompt="格式要求") == "完成"
-    assert create.call_args.kwargs["messages"] == [
+    assert chat.call_args.kwargs["messages"] == [
         {"role": "system", "content": "格式要求"},
         {"role": "user", "content": "完整原文🎬"},
     ]

@@ -1,11 +1,6 @@
-import sys
 import xml.etree.ElementTree as ET
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.services.ingestion.platform.apple_podcast.api import (  # noqa: E402
+from app.services.ingestion.platform.apple_podcast.api import (
     _html_to_markdown,
     _normalize_rss_item,
 )

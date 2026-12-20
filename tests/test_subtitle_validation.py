@@ -1,12 +1,8 @@
 import json
-import sys
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 from app.core.pipeline_steps import subtitles
 from app.services.recognition.subtitle_validation import validate_subtitle_timing

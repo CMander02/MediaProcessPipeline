@@ -1,17 +1,13 @@
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.api.routes import filesystem as filesystem_route  # noqa: E402
-from app.core import settings as settings_module  # noqa: E402
-from app.core.settings import RuntimeSettings  # noqa: E402
+from app.api.routes import filesystem as filesystem_route
+from app.core import settings as settings_module
+from app.core.settings import RuntimeSettings
 
 
 def _client(tmp_path: Path, monkeypatch) -> TestClient:

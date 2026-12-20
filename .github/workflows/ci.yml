@@ -23,12 +23,8 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - run: npm ci
-      - run: npm run version:check
-      - run: npx tsc -b
-      - run: npm run lint
-      - run: npm test
-      - run: npm run build
+      - run: npm ci --no-audit --no-fund
+      - run: python3 ../scripts/verify.py --area web
 
   backend:
     runs-on: ${{ matrix.os }}
@@ -58,10 +54,15 @@ jobs:
         if: runner.os == 'Windows'
         run: choco install ffmpeg --no-progress -y
       - run: uv sync --extra dev
-      - name: Install diarization test dependencies with CPU PyTorch
-        # The project's PyTorch sources point to CUDA wheels on both runners.
-        run: uv pip install --no-sources --torch-backend cpu --requirements pyproject.toml --extra diarization
-      - run: uv run --no-sync pytest tests -q -p no:cacheprovider
+      - name: Install Windows DLL load order test dependencies
+        if: runner.os == 'Windows'
+        run: uv pip install onnx onnxruntime
+      - name: Install the browser and bundled article parser
+        if: runner.os == 'Linux'
+        run: |
+          uv run --no-sync playwright install chromium
+          npm ci --prefix web --omit=dev --ignore-scripts --no-audit --no-fund
+      - run: uv run --no-sync scripts/verify.py --area backend
 
   desktop:
     runs-on: ubuntu-latest
@@ -77,8 +78,8 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: desktop/package-lock.json
-      - run: npm ci
-      - run: npm test
+      - run: npm ci --no-audit --no-fund
+      - run: python3 ../scripts/verify.py --area desktop
 
   android-unit:
     runs-on: ubuntu-latest
@@ -101,9 +102,5 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools platforms;android-36 build-tools;35.0.0
-      - run: npm ci
-      - run: npm run android:sync
-      - name: Run Android unit tests
-        run: |
-          chmod +x android/gradlew
-          node scripts/android-gradle.mjs testDebugUnitTest
+      - run: npm ci --no-audit --no-fund
+      - run: python3 ../scripts/verify.py --area android

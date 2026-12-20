@@ -1,6 +1,5 @@
 from pathlib import Path
 import json
-import sys
 from unittest.mock import AsyncMock, Mock
 
 import httpx
@@ -8,7 +7,6 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from app.api.routes import execution as execution_route, settings as settings_route, tasks
 from app.core import database, remote_execution as execution, settings as settings_module
 from app.core.settings import RuntimeSettings
@@ -16,7 +14,7 @@ from app.models import Task, TaskStatus, TaskType
 
 
 @pytest.fixture
-def setup(tmp_path, monkeypatch):
+def setup(tmp_path, monkeypatch, media_dns):
     runtime = RuntimeSettings(data_root=str(tmp_path), remote_execution_enabled=True,
                               api_token="server-token")
     monkeypatch.setattr(settings_module, "_runtime_settings", runtime)

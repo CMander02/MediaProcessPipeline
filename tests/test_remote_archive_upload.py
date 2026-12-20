@@ -1,17 +1,12 @@
 from __future__ import annotations
 
-import sys
-from pathlib import Path
 
 import httpx
 import pytest
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.core.settings import RuntimeSettings  # noqa: E402
-from app.models import Task, TaskStatus, TaskType  # noqa: E402
-from app.services.remote_archive_upload import (  # noqa: E402
+from app.core.settings import RuntimeSettings
+from app.models import Task, TaskStatus, TaskType
+from app.services.remote_archive_upload import (
     RemoteArchiveUploadService,
     _cloudflare_error_code,
     _retry_delay,

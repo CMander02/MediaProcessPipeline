@@ -7,7 +7,6 @@ from uuid import uuid4
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from app.core import archive_sync, database, settings
 from app.core.media_retention import MediaRetentionService, record_media, uploading_media
 from app.models import Task, TaskStatus, TaskType

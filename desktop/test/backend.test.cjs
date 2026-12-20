@@ -1,5 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { once } = require('node:events');
 const http = require('node:http');
 const path = require('node:path');
 const { BackendController, inspectServer } = require('../backend.cjs');
@@ -22,25 +23,20 @@ async function fixture(t, mode = '') {
   return controller;
 }
 
-test('starts, reuses, and gracefully stops its owned daemon', async (t) => {
-  const controller = await fixture(t);
-  const result = await controller.connect('');
-  assert.equal(result.owned, true);
-  assert.equal(result.pid, controller.backendPid);
-  assert.equal((await controller.connect('')).owned, true);
-  await controller.stop();
-  assert.equal(controller.owned, false);
-  assert.equal((await inspectServer(controller.url)).state, 'offline');
-});
-
-test('leaves an existing standalone daemon running on exit', async (t) => {
+test('only the owner can stop a shared daemon, even after reconnecting', async (t) => {
   const owner = await fixture(t);
-  await owner.connect('');
+  const result = await owner.connect('');
+  assert.equal(result.owned, true);
+  assert.equal(result.pid, owner.backendPid);
+  assert.equal((await owner.connect('')).owned, true);
   const guest = new BackendController({ url: owner.url, launch: () => { throw new Error('must not spawn'); } });
   assert.equal((await guest.connect('')).owned, false);
   await guest.stop();
   assert.equal((await inspectServer(owner.url)).state, 'ready');
   assert.equal(owner.owned, true);
+  await owner.stop();
+  assert.equal(owner.owned, false);
+  assert.equal((await inspectServer(owner.url)).state, 'offline');
 });
 
 test('rejects foreign services and missing frontend without spawning', async (t) => {
@@ -87,8 +83,10 @@ test('stops an owned process tree when graceful shutdown stalls', async (t) => {
 
 test('cancel during startup leaves no daemon', async (t) => {
   const controller = await fixture(t, 'timeout');
+  const spawned = once(controller, 'ownership-change', { signal: AbortSignal.timeout(5000) });
   const connection = controller.connect('');
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  await Promise.race([spawned, connection]);
+  assert.equal(controller.owned, true);
   await controller.stop();
   assert.equal(await connection, null);
   assert.equal(controller.owned, false);

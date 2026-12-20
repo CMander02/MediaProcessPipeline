@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import sys
 import wave
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,21 +13,18 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.api.routes import filesystem, pipeline, tasks, voiceprints  # noqa: E402
-from app.cli.client import MppClient  # noqa: E402
-from app.cli.commands import operations, speaker  # noqa: E402
-from app.cli.context import CliContext  # noqa: E402
-from app.cli.main import app  # noqa: E402
-from app.core import archive_sync, database, queue, settings  # noqa: E402
-from app.core.artifacts import get_artifact_store  # noqa: E402
-from app.models import Task, TaskStatus, TaskType  # noqa: E402
-from app.services.analysis.speaker_cli_profile import PREVIEW_FILE  # noqa: E402
-from app.services.analysis.transcript_outputs import srt_to_markdown  # noqa: E402
-from app.services.voiceprint import enrollment  # noqa: E402
-from app.services.voiceprint import store as voiceprint_store  # noqa: E402
+from app.api.routes import filesystem, pipeline, tasks, voiceprints
+from cli_http import cli_client
+from app.cli.commands import operations, speaker
+from app.cli.context import CliContext
+from app.cli.main import app
+from app.core import archive_sync, database, queue, settings
+from app.core.artifacts import get_artifact_store
+from app.models import Task, TaskStatus, TaskType
+from app.services.analysis.speaker_cli_profile import PREVIEW_FILE
+from app.services.analysis.transcript_outputs import srt_to_markdown
+from app.services.voiceprint import enrollment
+from app.services.voiceprint import store as voiceprint_store
 
 TITLE = "Interview"
 POLISHED = (
@@ -166,9 +162,7 @@ def http(server):
 
 @pytest.fixture
 def cli(http, monkeypatch):
-    api = MppClient("http://localhost:18000")
-    api.close()
-    api._client = http
+    api = cli_client(http)
     for commands in (speaker, operations):
         monkeypatch.setattr(commands, "client", lambda: api)
 

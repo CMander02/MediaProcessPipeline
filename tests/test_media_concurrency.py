@@ -1,18 +1,14 @@
 from __future__ import annotations
 
 import asyncio
-import sys
 import threading
 import shutil
 import subprocess
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from pathlib import Path
 
 import httpx
 import pytest
 from fastapi import FastAPI
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 from app.api.routes import filesystem
 from app.core import settings
@@ -78,7 +74,7 @@ def test_local_playlist_cannot_fetch_private_http_during_browser_conversion(tmp_
             pass
 
     server = HTTPServer(("localhost", 0), Canary)
-    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
     worker.start()
     try:
         media = tmp_path / "malicious.m4a"

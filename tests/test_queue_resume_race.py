@@ -2,12 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-import sys
-from pathlib import Path
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 from app.core import database, pipeline, queue, settings
 from app.models import Task, TaskStatus, TaskType

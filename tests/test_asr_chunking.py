@@ -1,12 +1,8 @@
 import sys
-from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.services.recognition.chunking import ASRChunker, AudioChunk  # noqa: E402
+from app.services.recognition.chunking import ASRChunker, AudioChunk
 
 
 def test_explicit_silero_onnx_can_fail_without_fixed_chunk_fallback(monkeypatch, tmp_path):

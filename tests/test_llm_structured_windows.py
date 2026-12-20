@@ -1,15 +1,12 @@
 """Regression coverage for long cue processing and shared speaker identities."""
 import json
-import sys
 from collections import Counter
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from app.services.analysis.long_text import byte_size, record_windows
-from app.services.analysis import llm, speaker_identity, speaker_review
+from app.services.analysis import llm, speaker_identity
 from app.services.analysis.source_context import build_source_context, speaker_constraints
 
 

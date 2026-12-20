@@ -7,10 +7,8 @@ from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
-
-from app.core import database, system_status  # noqa: E402
-from app.models import Task, TaskStatus, TaskType  # noqa: E402
+from app.core import database, system_status
+from app.models import Task, TaskStatus, TaskType
 
 
 def _line(clock: str, level: str, module: str, event: str, message: str) -> str:

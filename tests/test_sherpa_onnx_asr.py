@@ -1,26 +1,22 @@
 import hashlib
 import json
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.services.recognition.sherpa_catalog import (  # noqa: E402
+from app.services.recognition.sherpa_catalog import (
     catalog_status,
     model_ids,
     resolve_model,
 )
-from app.services.recognition.sherpa_onnx_asr import (  # noqa: E402
+from app.services.recognition.sherpa_onnx_asr import (
     SherpaOnnxASRService,
     _clean_text,
     _merge_timed_units,
     _remove_hotword_echoes,
 )
-from app.services.recognition.sherpa_runtime import (  # noqa: E402
+from app.services.recognition.sherpa_runtime import (
     SherpaRuntime,
     SherpaRuntimeOptions,
 )
@@ -108,7 +104,6 @@ def test_runtime_reuses_same_recognizer_and_releases_on_option_change(tmp_path, 
     assert len(created) == 2
     assert first_info.provider == "cpu"
     assert third_info.model_id == spec.id
-
 
 
 def test_runtime_reloads_when_requested_device_changes(tmp_path, monkeypatch):

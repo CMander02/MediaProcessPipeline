@@ -3,15 +3,12 @@ from __future__ import annotations
 import asyncio
 import json
 import multiprocessing
-import sys
 from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 from app.api.routes import pipeline, tasks
 from app.core import archive_sync, database, settings
@@ -41,7 +38,7 @@ class FakeQueue:
 
 
 @pytest.fixture
-def api(tmp_path, monkeypatch):
+def api(tmp_path, monkeypatch, media_dns):
     runtime = settings.RuntimeSettings(data_root=str(tmp_path), allow_remote_filesystem=True)
     monkeypatch.setattr(settings, "_runtime_settings", runtime)
     database.reset_db_path(tmp_path)

@@ -1,11 +1,8 @@
 import json
-import sys
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from app.core.model_router import EndpointBinding
 from app.services.analysis.participant_evidence import frame_times, validate_participant_report
 from app.services.analysis.vlm import VLMService

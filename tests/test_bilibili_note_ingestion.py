@@ -1,13 +1,7 @@
-import sys
-from pathlib import Path
-
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.core.pipeline import _localize_note_markdown_image_refs  # noqa: E402
-from app.models import MediaMetadata  # noqa: E402
-from app.services.ingestion.platform.bilibili import note as bili_note  # noqa: E402
-from app.services.ingestion.ytdlp import YtdlpService  # noqa: E402
+from app.core.pipeline import _localize_note_markdown_image_refs
+from app.models import MediaMetadata
+from app.services.ingestion.platform.bilibili import note as bili_note
+from app.services.ingestion.ytdlp import YtdlpService
 
 
 def test_bilibili_opus_metadata_extracts_text_and_original_image_candidates(monkeypatch):

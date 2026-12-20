@@ -3,15 +3,12 @@
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
-
-from app.services import transformers_imports as imports  # noqa: E402
-from app.services.recognition import qwen_imports  # noqa: E402
+from app.services import transformers_imports as imports
+from app.services.recognition import qwen_imports
 
 
 @pytest.fixture

@@ -3,12 +3,9 @@ from __future__ import annotations
 import configparser
 import plistlib
 import shlex
-import sys
 from datetime import date
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from xml.etree import ElementTree as ET
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 from app.cli import update_schedule as schedule
 

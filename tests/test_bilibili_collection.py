@@ -1,16 +1,10 @@
 from __future__ import annotations
 
-import sys
-from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 
-
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.services.ingestion.platform.bilibili import collection  # noqa: E402
+from app.services.ingestion.platform.bilibili import collection
 
 
 def test_inspect_bilibili_multipart_collection(monkeypatch):

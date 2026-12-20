@@ -1,19 +1,13 @@
-import sys
-from pathlib import Path
-
 import pytest
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.core.model_router import (  # noqa: E402
+from app.core.model_router import (
     EndpointBinding,
     resolve_embedding_binding,
     resolve_vlm_binding,
 )
-from app.core.settings import RuntimeSettings  # noqa: E402
-from app.services.analysis import coding_plan_cli  # noqa: E402
-from app.services.analysis.vlm import VLMService  # noqa: E402
+from app.core.settings import RuntimeSettings
+from app.services.analysis import coding_plan_cli
+from app.services.analysis.vlm import VLMService
 
 
 def test_vlm_binding_resolves_openai_compatible_endpoint():

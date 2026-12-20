@@ -2,12 +2,9 @@ from __future__ import annotations
 
 import json
 import os
-import sys
-from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from app.core import database
 from app.core.paths import LAYOUT_FILE, WorkspacePaths, get_workspace_paths, reset_workspace_paths
 from app.models import Task, TaskStatus, TaskType

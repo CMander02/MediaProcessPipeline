@@ -1,27 +1,22 @@
 import asyncio
-import sys
-from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.core.settings import RuntimeSettings  # noqa: E402
-from app.services.analysis.llm import (  # noqa: E402
+from app.core.settings import RuntimeSettings
+from app.services.analysis.llm import (
     LLMService,
     mindmap_markdown_to_timed_tree,
     mindmap_markdown_without_timestamps,
 )
-from app.services.analysis.mindmap_outputs import (  # noqa: E402
+from app.services.analysis.mindmap_outputs import (
     _auto_chapter_batches,
     _chapter_key,
     _compose_chapter_mindmap,
     _split_segments_by_chapters,
 )
-from app.services.analysis.prompts.mindmap import get_mindmap_prompt  # noqa: E402
-from app.services.analysis.text_locale import normalize_chinese_script  # noqa: E402
+from app.services.analysis.prompts.mindmap import get_mindmap_prompt
+from app.services.analysis.text_locale import normalize_chinese_script
 
 
 @pytest.mark.parametrize("length", [0, 1, 80, 81, 161, 288, 1201])

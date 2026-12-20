@@ -1,13 +1,9 @@
-import sys
 from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.api.routes import logs  # noqa: E402
+from app.api.routes import logs
 
 
 def test_parse_log_lines_groups_traceback_and_extracts_context():

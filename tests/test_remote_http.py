@@ -2,21 +2,17 @@
 
 import asyncio
 import ssl
-import sys
 import threading
-from pathlib import Path
 from types import SimpleNamespace
 
 import certifi
 import httpx
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
-
-from app.core import network, settings  # noqa: E402
-from app.services import remote_archive_upload, remote_task_worker  # noqa: E402
-from app.services.remote_archive_pull import RemoteArchivePullService  # noqa: E402
-from app.services.remote_archive_upload import RemoteArchiveUploadService  # noqa: E402
+from app.core import network, settings
+from app.services import remote_archive_upload, remote_task_worker
+from app.services.remote_archive_pull import RemoteArchivePullService
+from app.services.remote_archive_upload import RemoteArchiveUploadService
 
 
 @pytest.fixture(autouse=True)

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Run the checks for the parts of the repo a change touches.
 
-    python scripts/verify.py             areas changed in the working tree (vs HEAD)
-    python scripts/verify.py --staged    exactly what is staged, in a clean temporary copy
-    python scripts/verify.py --all       every suite
+    uv run --no-sync scripts/verify.py --all       every suite, including Android
+    python scripts/verify.py                      changes since HEAD
+    python scripts/verify.py --staged             staged files in a clean copy
     python scripts/verify.py --area web --area desktop
 
 --staged is the one to use before committing when the working tree also holds other,
@@ -14,38 +14,50 @@ a failure. Exits 0 only when every selected check passed.
 from __future__ import annotations
 
 import argparse
-import io
 import os
-import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
-import tarfile
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 WINDOWS = os.name == "nt"
+BUDGET_SECONDS = 300
 
-# (label, directory, command) per area; commands run through the shell so npm/npx resolve on Windows.
+# Run each area's commands in order. The shell resolves npm/npx on Windows.
 CHECKS: dict[str, list[tuple[str, str, str]]] = {
     "web": [
-        ("types", "web", "npx tsc -b"),
-        ("lint", "web", "npx eslint ."),
-        ("unit tests", "web", "npx vitest run"),
-        ("build", "web", "npm run build"),
+        ("version", "web", "npm run version:check"),
+        ("lint", "web", "npm run lint"),
+        ("unit tests", "web", "npm test"),
+        ("types & build", "web", "npm run build"),
     ],
     "backend": [
-        ("pytest", "backend", "{python} -m pytest ../tests -q -p no:cacheprovider"),
+        (
+            "pytest",
+            ".",
+            "{python} -m pytest tests -q -rs -p no:cacheprovider "
+            "-n auto --maxprocesses=4 --dist=loadfile --basetemp={temp}",
+        ),
     ],
     "desktop": [
         ("node tests", "desktop", "npm test"),
+    ],
+    "android": [
+        ("plugins", "web", "npx cap update android"),
+        ("unit tests", "web", "node scripts/android-gradle.mjs app:testDebugUnitTest"),
     ],
 }
 
 
 def area_of(path: str) -> str | None:
+    if path.startswith("web/android/"):
+        return "android"
     if path.startswith("web/"):
         return None if path.startswith("web/dist/") else "web"
     if path.startswith(("backend/", "tests/")) or path in {"pyproject.toml", "uv.lock"}:
@@ -56,8 +68,9 @@ def area_of(path: str) -> str | None:
 
 
 def git(*args: str, cwd: Path = ROOT) -> str:
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True,
-                          encoding="utf-8").stdout
+    return subprocess.run(
+        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True, encoding="utf-8"
+    ).stdout
 
 
 def changed_paths(staged: bool) -> list[str]:
@@ -98,36 +111,101 @@ def unlink_dir(link: Path) -> None:
         os.rmdir(link)  # a junction: rmdir drops the link and leaves the target alone
 
 
-def run_checks(areas: list[str], base: Path) -> bool:
-    results: list[tuple[str, str, bool, float]] = []
-    python = venv_python()
-    for area in areas:
+@contextmanager
+def staged_copy(work: Path):
+    # Export the index directly. This includes partial staging, additions and deletions.
+    git("checkout-index", "--all", f"--prefix={work.as_posix()}/")
+    links = [work / area / "node_modules" for area in ("web", "desktop")]
+    try:
+        for link in links:
+            link_dir(link, ROOT / link.relative_to(work))
+        yield work
+    finally:
+        for link in links:
+            unlink_dir(link)
+
+
+def run_command(
+    command: str, cwd: Path, deadline: float, env: dict[str, str], verbose: bool
+) -> str:
+    if time.monotonic() >= deadline:
+        return "TIMEOUT"
+    with subprocess.Popen(
+        command,
+        cwd=cwd,
+        shell=True,
+        env=env,
+        start_new_session=not WINDOWS,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        encoding="utf-8",
+        errors="replace",
+    ) as process:
+        try:
+            output, _ = process.communicate(timeout=max(0, deadline - time.monotonic()))
+            status = "PASS" if process.returncode == 0 else "FAIL"
+        except subprocess.TimeoutExpired:
+            # Stop only this check and its children, including npm/pytest workers.
+            if WINDOWS:
+                subprocess.run(
+                    ["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True
+                )
+            else:
+                os.killpg(process.pid, signal.SIGKILL)
+            output, _ = process.communicate()
+            status = "TIMEOUT"
+        if verbose or status != "PASS":
+            print(output, flush=True)
+        return status
+
+
+def run_checks(areas: list[str], base: Path, temp: Path, deadline: float, verbose: bool):
+    def run_area(area: str) -> list[tuple[str, str, float]]:
+        env = dict(os.environ, PYTHONUTF8="1")
+        if area == "android":
+            # cap update writes plugin metadata here. Unit tests need no copy of web/dist.
+            (base / "web/android/app/src/main/assets/public").mkdir(parents=True, exist_ok=True)
+            env["GRADLE_OPTS"] = env.get("GRADLE_OPTS", "") + (
+                " -Dorg.gradle.daemon=false -Dorg.gradle.workers.max=2"
+            )
+        results = []
         for label, directory, command in CHECKS[area]:
-            command = command.format(python=f'"{python}"')
-            print(f"\n==> {area}: {label}  ({directory}$ {command})", flush=True)
+            name = f"{area} {label}"
+            print(f"==> {name}", flush=True)
+            command = command.format(python=f'"{venv_python()}"', temp=f'"{temp / "cases"}"')
             started = time.monotonic()
-            code = subprocess.run(command, cwd=base / directory, shell=True).returncode
-            results.append((area, label, code == 0, time.monotonic() - started))
-            if code != 0:
-                break  # later checks in the same area add little once one fails
-    print("\nSummary")
-    for area, label, ok, seconds in results:
-        print(f"  {'PASS' if ok else 'FAIL'}  {area:<8} {label:<11} {seconds:6.1f}s")
-    return all(ok for *_, ok, _ in results)
+            status = run_command(command, base / directory, deadline, env, verbose)
+            results.append((name, status, time.monotonic() - started))
+            if status != "PASS":
+                break
+        return results
+
+    with ThreadPoolExecutor(len(areas)) as pool:
+        return [row for group in pool.map(run_area, areas) for row in group]
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--staged", action="store_true", help="check only the staged changes in a clean worktree")
+    start = time.monotonic()
+    if WINDOWS:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--staged", action="store_true", help="check only the staged changes in a clean copy"
+    )
     parser.add_argument("--all", action="store_true", help="run every suite")
     parser.add_argument("--area", action="append", choices=sorted(CHECKS), help="run these suites")
+    parser.add_argument(
+        "-v", "--verbose", action="store_true", help="also show output from successful checks"
+    )
     args = parser.parse_args()
 
-    paths = changed_paths(args.staged)
-    if args.all:
-        areas = list(CHECKS)
-    elif args.area:
+    paths = changed_paths(args.staged) if args.staged or not (args.all or args.area) else []
+    if args.area and not args.all:
         areas = [area for area in CHECKS if area in args.area]
+    elif args.all or {"scripts/verify.py", ".github/workflows/ci.yml"}.intersection(paths):
+        areas = list(CHECKS)
     else:
         areas = [area for area in CHECKS if any(area_of(path) == area for path in paths)]
     if args.staged and not paths:
@@ -136,31 +214,19 @@ def main() -> int:
     if not areas:
         print("No code areas changed (docs or config only): no checks to run.")
         return 0
-    print(f"Areas: {', '.join(areas)}  ({len(paths)} changed files)")
-
-    if not args.staged:
-        return 0 if run_checks(areas, ROOT) else 1
-
-    # Clean file copy at HEAD plus exactly the staged diff; dependencies are linked in.
-    work = Path(tempfile.mkdtemp(prefix="mpp-verify-"))
-    links = [work / "web" / "node_modules", work / "desktop" / "node_modules"]
-    try:
-        archive = subprocess.run(
-            ["git", "archive", "HEAD"], cwd=ROOT, check=True, capture_output=True,
-        ).stdout
-        with tarfile.open(fileobj=io.BytesIO(archive)) as source:
-            source.extractall(work, filter="data")
-        patch = subprocess.run(["git", "diff", "--cached", "--binary"], cwd=ROOT, check=True,
-                               capture_output=True).stdout
-        if patch:
-            subprocess.run(["git", "apply", "--whitespace=nowarn"], cwd=work, input=patch, check=True)
-        for link in links:
-            link_dir(link, ROOT / link.relative_to(work))
-        return 0 if run_checks(areas, work) else 1
-    finally:
-        for link in links:
-            unlink_dir(link)
-        shutil.rmtree(work, ignore_errors=True)
+    verbose = args.verbose or bool(os.environ.get("CI"))
+    with tempfile.TemporaryDirectory(prefix="mpp-verify-") as folder:
+        temp = Path(folder)
+        with staged_copy(temp / "source") if args.staged else nullcontext(ROOT) as base:
+            results = run_checks(areas, base, temp, start + BUDGET_SECONDS, verbose)
+    elapsed = time.monotonic() - start
+    print(f"\nSummary ({elapsed:.1f}s total, {BUDGET_SECONDS}s budget)")
+    for name, status, seconds in results:
+        print(f"  {status:<7} {name:<22} {seconds:6.1f}s")
+    if elapsed > BUDGET_SECONDS:
+        print("Verification exceeded the time budget.")
+        return 1
+    return 0 if all(status == "PASS" for _, status, _ in results) else 1
 
 
 if __name__ == "__main__":

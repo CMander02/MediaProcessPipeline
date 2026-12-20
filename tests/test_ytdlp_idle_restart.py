@@ -1,20 +1,15 @@
 """Updating yt-dlp restarts the backend only when no task is running or queued."""
 
 import asyncio
-import sys
-from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.api.routes import settings as settings_route  # noqa: E402
-from app.core import queue as queue_module  # noqa: E402
-from app.core import settings as settings_module  # noqa: E402
-from app.core.settings import RuntimeSettings  # noqa: E402
-from app.services.ingestion import ytdlp_version  # noqa: E402
+from app.api.routes import settings as settings_route
+from app.core import queue as queue_module
+from app.core import settings as settings_module
+from app.core.settings import RuntimeSettings
+from app.services.ingestion import ytdlp_version
 
 
 class FakeQueue:

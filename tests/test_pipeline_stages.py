@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
-import sys
 import wave
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,7 +10,6 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from app.core import database, pipeline, settings
 from app.core.pipeline_steps import download, transcription
 from app.models import Task, TaskStatus, TaskType
@@ -202,6 +200,67 @@ async def test_postprocess_failure_waits_for_other_output_requests(runtime, monk
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("platform", [False, True], ids=["asr", "platform-subtitles"])
+async def test_analysis_keeps_the_intro_but_derived_outputs_use_the_selected_body(runtime, monkeypatch, platform):
+    from app.core.pipeline_steps import postprocess, subtitle_fast_path
+    from app.core.pipeline_steps.context import PipelineContext
+    from app.models import ChapterInfo, MediaMetadata
+    from app.services.analysis import summary_source
+
+    label = "[SPEAKER_00] " if platform else ""
+    body = f"{label}正文讨论研究背景、系统设计与实践方法。"
+    selected = f"2\n00:00:10,000 --> 00:00:20,000\n{body}\n"
+    source = f"1\n00:00:00,000 --> 00:00:05,000\n{label}片头预告。\n\n{selected}"
+    intro = {"start": 0, "title": "片头预告", "source": "metadata"}
+    chapter = {"start": 10, "title": "正式讨论", "source": "metadata"}
+    context = {"title": "示例视频", "timeline": [intro, chapter], "entities": []}
+    selection = {"status": "filtered", "excluded_ids": ["cue:1"]}
+    select = AsyncMock(return_value={
+        "text": selected, "source_context": {**context, "timeline": [chapter]}, "selection": selection,
+    })
+    monkeypatch.setattr(summary_source, "prepare_summary_source", select)
+    monkeypatch.setattr(postprocess, "review_transcript_speakers", AsyncMock())
+    monkeypatch.setattr(postprocess, "identify_transcript_speakers", AsyncMock())
+    runtime.polish.return_value = source.replace("片头预告", "片头预告（已润色）")
+    runtime.mindmap.return_value = "- 系统设计\n  - 研究背景 [00:00:10]"
+    directory = runtime.root / "archives" / "selection"
+    directory.mkdir(parents=True)
+    task = create_task("https://example.test/video", result={"output_dir": str(directory)})
+    metadata = MediaMetadata(
+        title="示例视频", media_type="video", chapters=[ChapterInfo(title="旧章节", start_time=0)],
+    )
+    rt = settings.get_runtime_settings()
+    if platform:
+        monkeypatch.setattr(rt, "generate_video_detail", True)
+        monkeypatch.setattr(subtitle_fast_path, "_prepare_source_context", AsyncMock(return_value=context))
+        subtitle = directory / "zh.srt"
+        subtitle.write_text(source, encoding="utf-8")
+        result = await subtitle_fast_path._run_subtitle_fast_path(
+            task, directory, {"subtitle_path": str(subtitle), "subtitle_lang": "zh"}, metadata,
+        )
+        assert result["mindmap"] == runtime.mindmap.return_value
+        assert runtime.detail.await_args.args[0] == selected
+    else:
+        await postprocess.postprocess(PipelineContext(
+            task=task, rt=rt, task_dir=directory, metadata=metadata,
+            srt=source, transcript=f"片头预告。{body}", source_context=context,
+        ))
+        runtime.detail.assert_not_awaited()
+
+    assert "片头预告（已润色）" in runtime.analyze.await_args.args[0]
+    assert select.await_args.args[2] is context
+    assert runtime.mindmap.await_args.args[0] == selected
+    assert runtime.mindmap.await_args.kwargs["metadata"]["chapters"] == [
+        {"title": "正式讨论", "start_time": 10},
+    ]
+    assert runtime.summarize.await_args.args[0] == body
+    summary = runtime.summarize.await_args.kwargs["source_context"]
+    assert summary["timeline"] == [{**chapter, "summary": ""}]
+    assert summary["topic_outline"] == ["系统设计"]
+    assert json.loads((directory / "content_selection.json").read_text(encoding="utf-8")) == selection
+
+
+@pytest.mark.asyncio
 async def test_download_transcribe_postprocess_handoffs_restore_outputs(runtime):
     task = create_task(runtime.source)
     store = database.get_task_store()
@@ -359,9 +418,13 @@ async def test_caption_inference_resumes_before_polish_with_raw_srt_preserved(ru
 @pytest.mark.parametrize("resume_failed", [False, True], ids=["new-partial", "saved-partial"])
 async def test_partial_caption_report_finishes_archive(runtime, monkeypatch, resume_failed):
     from app.core.pipeline_steps import speaker_review as stage
+    from app.services.analysis.llm import LLMService
     from app.services.analysis.transcript_outputs import _parse_srt
     from app.services.recognition import subtitle_processor
 
+    # A partial report triggers a second attempt to identify unassigned speakers.
+    resolve = AsyncMock(side_effect=RuntimeError("speaker model unavailable"))
+    monkeypatch.setattr(LLMService, "_call", resolve)
     source = (
         "1\n00:00:00,000 --> 00:00:02,000\n我来介绍这个研究问题。\n\n"
         "2\n00:00:02,000 --> 00:00:04,000\n这部分证据还需要进一步验证。\n\n"
@@ -412,11 +475,12 @@ async def test_partial_caption_report_finishes_archive(runtime, monkeypatch, res
     assert saved.status == TaskStatus.COMPLETED
     assert saved.error is None
     assert {"speaker_review", "polish", "analyze", "archive"} <= set(saved.completed_steps)
+    infer.assert_awaited_once()
+    resolve.assert_awaited_once()
+    assert resolve.await_args.kwargs["stage"] == "speaker_review"
     if resume_failed:
-        infer.assert_awaited_once()
         subtitles.assert_not_awaited()
     else:
-        infer.assert_awaited_once()
         subtitles.assert_awaited_once()
     runtime.asr.assert_not_awaited()
     runtime.polish.assert_awaited_once()
@@ -811,21 +875,25 @@ async def test_metadata_speaker_count_is_ready_before_first_asr_pass(runtime, mo
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("role", ["working", "separated", "segment"])
-async def test_completed_task_cleans_intermediate_audio_only_after_success(runtime, role):
+async def test_completed_task_cleans_intermediate_audio_only_after_success(runtime):
     from app.core.media_retention import record_media
 
     directory = runtime.root / "archives" / "cleanup"
     directory.mkdir(parents=True)
     task = create_task(runtime.source, result={"output_dir": str(directory)})
-    separated = directory / "素材_(Vocals).wav"
-    separated.write_bytes(b"separated intermediate")
-    record_media(directory, separated, role, regenerate_from=runtime.source)
+    intermediates = {
+        "working": directory / "working.wav",
+        "separated": directory / "素材_(Vocals).wav",
+        "segment": directory / "segment-0.wav",
+    }
+    for role, path in intermediates.items():
+        path.write_bytes(b"intermediate audio")
+        record_media(directory, path, role, regenerate_from=runtime.source)
     runtime.polish.side_effect = RuntimeError("temporary LLM failure")
     await pipeline.process_task(task.id)
     store = database.get_task_store()
     assert store.get(task.id).status == TaskStatus.FAILED
-    assert separated.exists()
+    assert all(path.exists() for path in intermediates.values())
     assert (directory / "transcript.srt").exists()
     runtime.polish.reset_mock(side_effect=True)
     runtime.polish.return_value = SRT
@@ -833,7 +901,7 @@ async def test_completed_task_cleans_intermediate_audio_only_after_success(runti
     saved = store.get(task.id)
     assert saved.status == TaskStatus.COMPLETED
     assert "archive" in saved.completed_steps
-    assert not separated.exists()
+    assert not any(path.exists() for path in intermediates.values())
     assert (directory / runtime.source.name).exists() and runtime.source.exists()
     assert (directory / "transcript.srt").exists()
     runtime.asr.assert_awaited_once()  # Resumed from the persisted transcription.

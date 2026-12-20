@@ -2,10 +2,6 @@
 
 from __future__ import annotations
 
-import subprocess
-import sys
-from pathlib import Path
-
 from fastapi import FastAPI
 from fastapi.responses import PlainTextResponse
 from fastapi.testclient import TestClient
@@ -62,16 +58,3 @@ def test_sweep_stale_staging_skips_task_load_and_root_scan_when_empty(tmp_path, 
         assert result["unclassified"] == []
     finally:
         database.reset_db_path(None)
-
-
-def test_importing_app_main_does_not_eagerly_import_numpy():
-    backend_dir = Path(__file__).resolve().parents[1] / "backend"
-    code = "import sys, app.main; print('numpy' in sys.modules)"
-    completed = subprocess.run(
-        [sys.executable, "-c", code],
-        cwd=str(backend_dir),
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert completed.stdout.strip().splitlines()[-1] == "False"

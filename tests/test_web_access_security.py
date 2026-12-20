@@ -1,24 +1,20 @@
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.api.routes import auth as auth_route, filesystem, tasks  # noqa: E402
-from app.cli import serve as serve_module  # noqa: E402
-from app.core import settings as settings_module  # noqa: E402
-from app.core.security import (  # noqa: E402
+from app.api.routes import auth as auth_route, filesystem, tasks
+from app.cli import serve as serve_module
+from app.core import settings as settings_module
+from app.core.security import (
     SESSION_COOKIE_NAME,
     constant_time_token_matches,
     is_loopback_host,
 )
-from app.core.settings import RuntimeSettings  # noqa: E402
+from app.core.settings import RuntimeSettings
 
 
 def _settings(tmp_path: Path, **updates) -> RuntimeSettings:

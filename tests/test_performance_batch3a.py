@@ -3,26 +3,20 @@
 from __future__ import annotations
 
 import json
-import sys
-from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.core.model_router import resolve_llm_binding, resolve_vlm_binding  # noqa: E402
-from app.core.settings import RuntimeSettings  # noqa: E402
-from app.services.analysis import llm as llm_module  # noqa: E402
-from app.services.analysis import local_llm_runtime as runtime_module  # noqa: E402
-from app.services.analysis.llm import LLMService  # noqa: E402
-from app.services.analysis.prompts.polish import (  # noqa: E402
+from app.core.model_router import resolve_llm_binding, resolve_vlm_binding
+from app.core.settings import RuntimeSettings
+from app.services.analysis import llm as llm_module
+from app.services.analysis import local_llm_runtime as runtime_module
+from app.services.analysis.llm import LLMService
+from app.services.analysis.prompts.polish import (
     POLISH_RESPONSE_SCHEMA,
     get_polish_prompt,
 )
-from app.services.analysis.transcript_outputs import _parse_polish_response  # noqa: E402
+from app.services.analysis.transcript_outputs import _parse_polish_response
 
 
 def test_local_text_binding_omits_mmproj_and_enables_kv_unified_and_n_batch():

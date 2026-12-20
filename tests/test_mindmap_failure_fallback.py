@@ -1,13 +1,9 @@
 import asyncio
 import json
 import re
-import sys
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 from app.services.analysis.grounded_outline import grounded_chapter_outline
 from app.services.analysis.llm import LLMService

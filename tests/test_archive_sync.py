@@ -4,7 +4,6 @@ import hashlib
 import json
 import os
 import shutil
-import sys
 import zipfile
 from pathlib import Path
 from uuid import uuid4
@@ -13,20 +12,17 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.api.routes import sync as sync_route  # noqa: E402
-from app.core import database  # noqa: E402
-from app.core import settings as settings_module  # noqa: E402
-from app.core.archive_sync import (  # noqa: E402
+from app.api.routes import sync as sync_route
+from app.core import database
+from app.core import settings as settings_module
+from app.core.archive_sync import (
     build_archive_zip,
     get_archive_sync_service,
     safe_extract_zip,
 )
-from app.core.settings import RuntimeSettings  # noqa: E402
-from app.models import Task, TaskStatus, TaskType  # noqa: E402
-from app.services.archiving.archive import get_archive_service  # noqa: E402
+from app.core.settings import RuntimeSettings
+from app.models import Task, TaskStatus, TaskType
+from app.services.archiving.archive import get_archive_service
 
 
 @pytest.fixture

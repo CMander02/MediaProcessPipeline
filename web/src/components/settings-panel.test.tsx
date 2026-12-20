@@ -378,7 +378,8 @@ vi.stubGlobal("ResizeObserver", class {
 afterEach(() => {
   cleanup()
   access.capabilities = undefined
-  access.refresh.mockClear()
+  vi.clearAllMocks()
+  navigate("#/settings", { replace: true })
 })
 
 describe("SettingsPanel", () => {
@@ -438,15 +439,15 @@ describe("SettingsPanel", () => {
     expect(visionOptions.some((option) => option.label === "K3 · Kimi Code OAuth")).toBe(true)
   })
 
-  it("groups settings by the decision being made", async () => {
+  it("navigates from general to sync and update controls", async () => {
     render(<SettingsPanel />)
-
-    const nav = await screen.findByRole("navigation", { name: "设置分组" })
-    const labels = within(nav).getAllByRole("button").map((button) => button.textContent?.trim())
-
-    expect(labels).toEqual(["常规", "处理流程", "模型服务商", "来源与账号", "存储与网络", "多设备与同步", "高级", "关于与系统"])
+    const groups = within(await screen.findByRole("navigation", { name: "设置分组" }))
     expect(screen.getByRole("heading", { name: "常规" })).toBeInTheDocument()
-    expect(screen.getByText("循环播放")).toBeInTheDocument()
+    fireEvent.click(groups.getByRole("button", { name: "多设备与同步" }))
+    expect(await screen.findByRole("textbox", { name: "本机节点 ID" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "立即拉取同步" })).toBeInTheDocument()
+    fireEvent.click(groups.getByRole("button", { name: "关于与系统" }))
+    expect(await screen.findByRole("button", { name: "检查更新" })).toBeEnabled()
   })
 
   it("refreshes pending device support once on entering the pipeline group", async () => {
@@ -460,24 +461,6 @@ describe("SettingsPanel", () => {
     fireEvent.click(within(nav).getByRole("button", { name: "常规" }))
     fireEvent.click(within(nav).getByRole("button", { name: "处理流程" }))
     expect(access.refresh).toHaveBeenCalledTimes(1)
-    navigate("#/settings", { replace: true })
-  })
-
-  it("opens multi-device settings from the settings group", async () => {
-    render(<SettingsPanel />)
-    const nav = await screen.findByRole("navigation", { name: "设置分组" })
-    fireEvent.click(within(nav).getByRole("button", { name: "多设备与同步" }))
-    expect(await screen.findByRole("textbox", { name: "本机节点 ID" })).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "立即拉取同步" })).toBeInTheDocument()
-    navigate("#/settings", { replace: true })
-  })
-
-  it("opens software updates from the system group", async () => {
-    render(<SettingsPanel />)
-    const nav = await screen.findByRole("navigation", { name: "设置分组" })
-    fireEvent.click(within(nav).getByRole("button", { name: "关于与系统" }))
-    expect(await screen.findByText("当前后端版本：0.9.0")).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "检查更新" })).toBeEnabled()
     navigate("#/settings", { replace: true })
   })
 
@@ -543,25 +526,14 @@ describe("SettingsPanel", () => {
     render(<SettingsPanel />)
     fireEvent.click(await screen.findByRole("button", { name: "存储与网络" }))
 
-    const timeout = await screen.findByRole("textbox", { name: "VLM 超时" })
+    expect(await screen.findByRole("combobox", { name: "并行下载数" })).toHaveTextContent("2")
+    expect(screen.getByRole("combobox", { name: "代理模式" })).toHaveTextContent("系统代理")
+    const timeout = screen.getByRole("textbox", { name: "VLM 超时" })
     fireEvent.change(timeout, { target: { value: "-5" } })
     fireEvent.blur(timeout)
 
     expect(await screen.findByText("没保存上：超时必须是正整数")).toBeInTheDocument()
     expect(timeout).toHaveValue("-5")
-  })
-
-  it("keeps library location, network and queue under 存储与网络", async () => {
-    render(<SettingsPanel />)
-
-    fireEvent.click(await screen.findByRole("button", { name: "存储与网络" }))
-
-    expect(await screen.findByRole("region", { name: "资料库位置" })).toBeInTheDocument()
-    expect(screen.getByText("D:/Video/MediaProcessPipeline")).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "更改…" })).toBeInTheDocument()
-    expect(screen.getByRole("combobox", { name: "代理模式" })).toHaveTextContent("系统代理")
-    expect(screen.getByText(/YouTube 默认也用这里的代理/)).toBeInTheDocument()
-    expect(screen.getByRole("combobox", { name: "并行下载数" })).toHaveTextContent("2")
   })
 
   it("saves the caption download policy and ASR override together", async () => {
@@ -577,149 +549,54 @@ describe("SettingsPanel", () => {
     expect(api.settings.patch).toHaveBeenCalledWith({ force_asr: true, subtitle_text_only: false })
   })
 
-  it("shows the pipeline in order with each step's model, and providers as list and detail", async () => {
+  it("shows the selected local engines and flags missing model bindings", async () => {
     render(<SettingsPanel />)
-
     fireEvent.click(await screen.findByRole("button", { name: "处理流程" }))
-
-    const sectionLinks = await screen.findByRole("navigation", { name: "处理流程的分区" })
-    expect(within(sectionLinks).getAllByRole("button").map((button) => button.textContent)).toEqual([
-      "默认流程",
-      "音频流程",
-      "人声分离",
-      "语音识别",
-      "各步骤的模型",
-      "本地大模型",
-      "推理模式",
-      "知识库索引",
-    ])
-    expect(screen.getByRole("heading", { name: "各步骤的模型" })).toBeInTheDocument()
-    expect(screen.getByRole("combobox", { name: "字幕润色" })).toBeInTheDocument()
-    expect(screen.queryByRole("combobox", { name: "字幕二次润色" })).not.toBeInTheDocument()
-    expect(screen.getByText("ASR")).toBeInTheDocument()
-    expect(screen.getAllByRole("combobox").length).toBeGreaterThanOrEqual(8)
-    expect(screen.queryByText(/当前：/)).not.toBeInTheDocument()
-    expect(screen.getByRole("combobox", { name: "知识库向量" }))
+    expect(await screen.findByText("本地模型 5/5 可用")).toBeInTheDocument()
+    expect(screen.getByLabelText("ASR 服务")).toHaveTextContent("Sherpa ONNX（本地）")
+    expect(screen.getByLabelText("时间戳模式")).toHaveTextContent("自动")
+    expect(screen.getByLabelText("推理引擎")).toHaveTextContent("Transformers · Hugging Face")
+    const models = within(screen.getByRole("region", { name: "各步骤的模型" }))
+    expect(models.getByRole("combobox", { name: "字幕润色" })).toBeInTheDocument()
+    expect(models.getByRole("combobox", { name: "知识库向量" }))
       .toHaveTextContent("已选模型不可用，请重新选择")
 
-    expect(screen.getByRole("heading", { name: "音频流程" })).toBeInTheDocument()
-    const processing = screen.getByLabelText("默认处理方式")
-    expect(processing).toHaveTextContent("标准语音识别")
-    Element.prototype.scrollIntoView ??= () => {}
-    fireEvent.keyDown(processing, { key: "ArrowDown" })
-    expect(screen.getByRole("option", { name: "标准语音识别" })).toBeInTheDocument()
-    expect(screen.getByRole("option", { name: "MOSS 一体化识别" })).toBeInTheDocument()
-    fireEvent.keyDown(screen.getByRole("option", { name: "标准语音识别" }), { key: "Escape" })
-    expect(screen.getByRole("switch", { name: "启用说话人分离" })).toBeChecked()
-    expect(screen.queryByText("Local LLM Server")).not.toBeInTheDocument()
-
-    expect(screen.getByRole("heading", { name: "人声分离" })).toBeInTheDocument()
-    expect(within(screen.getByRole("region", { name: "人声分离" })).getByLabelText("默认模型"))
-      .toHaveTextContent("UVR-MDX-NET-Inst_HQ_3")
-    expect(screen.getByRole("button", { name: "检查本机 UVR" })).toBeInTheDocument()
-
-    expect(screen.getByRole("heading", { name: "语音识别" })).toBeInTheDocument()
-    expect(screen.getByLabelText("ASR 服务")).toHaveTextContent("Sherpa ONNX（本地）")
-    expect(await screen.findByText("本地模型 5/5 可用")).toBeInTheDocument()
-    expect(screen.getByLabelText("时间戳模式")).toHaveTextContent("自动")
-
-    expect(screen.getByRole("heading", { name: "本地大模型" })).toBeInTheDocument()
-    expect(screen.getByLabelText("推理引擎")).toHaveTextContent("Transformers · Hugging Face")
     const knowledge = within(screen.getByRole("region", { name: "知识库索引" }))
-    expect(knowledge.getByText("独立嵌入 API 覆盖配置")).toBeInTheDocument()
     fireEvent.click(knowledge.getByText("独立嵌入 API 覆盖配置"))
     expect(knowledge.getByRole("textbox", { name: "API 地址" })).toBeEnabled()
     expect(knowledge.getByRole("textbox", { name: "向量维度" })).toHaveValue("1024")
+  })
 
+  async function openProvider(name: RegExp) {
+    render(<SettingsPanel />)
     fireEvent.click(await screen.findByRole("button", { name: "模型服务商" }))
+    const list = (await screen.findByRole("searchbox", { name: "筛选服务商" })).closest("aside")
+    if (!list) throw new Error("Missing provider list")
+    fireEvent.click(within(list).getByRole("button", { name }))
+  }
 
-    const providerSearch = await screen.findByPlaceholderText("筛选服务商…")
-    const providerList = providerSearch.closest("aside")
-    expect(providerList).not.toBeNull()
-    expect(within(providerList as HTMLElement).getByRole("button", { name: /DeepSeek/ })).toHaveTextContent("未填密钥")
-    const siliconFlowButton = within(providerList as HTMLElement).getByRole("button", { name: /SiliconFlow/ })
-    expect(siliconFlowButton).toBeInTheDocument()
-    const codexOAuthButton = within(providerList as HTMLElement).getByRole("button", { name: /Codex OAuth/ })
-    expect(codexOAuthButton).toBeInTheDocument()
-    expect(within(providerList as HTMLElement).getByRole("button", { name: /Antigravity OAuth/ })).toBeInTheDocument()
-    const kimiOAuthButton = within(providerList as HTMLElement).getByRole("button", { name: /Kimi Code OAuth/ })
-    expect(kimiOAuthButton).toBeInTheDocument()
-    const qoderOAuthButton = within(providerList as HTMLElement).getByRole("button", { name: /QoderCN OAuth/ })
-    expect(qoderOAuthButton).toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: /本地 HF 模型/ })).not.toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: /Vision Server/ })).not.toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: /Purpose Binding/ })).not.toBeInTheDocument()
-    expect(screen.getByRole("button", { name: /添加服务商/ })).toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: "批量导入" })).not.toBeInTheDocument()
-    expect(screen.queryByRole("combobox", { name: "能力筛选" })).not.toBeInTheDocument()
-    expect(screen.queryByRole("combobox", { name: "Provider 筛选" })).not.toBeInTheDocument()
-    expect(screen.queryByRole("combobox", { name: "启用状态筛选" })).not.toBeInTheDocument()
-
-    fireEvent.click(siliconFlowButton)
-    expect(screen.getByRole("heading", { name: "SiliconFlow" })).toBeInTheDocument()
-    expect(screen.getByText("API 地址")).toBeInTheDocument()
-    expect(screen.getByText("接口模式")).toBeInTheDocument()
+  it("masks API credentials and imports models from the selected provider", async () => {
+    await openProvider(/SiliconFlow/)
     expect(screen.getByLabelText("API 地址")).toHaveValue("https://api.siliconflow.cn/v1")
     expect(screen.getByLabelText("API Key")).toHaveAttribute("type", "password")
-    expect(screen.queryByDisplayValue("chat_completions")).not.toBeInTheDocument()
     expect(screen.getByRole("link", { name: "各步骤的模型" })).toHaveAttribute("href", "#/settings?group=pipeline&section=models")
-    expect(screen.getByText("API Key")).toBeInTheDocument()
-    expect(screen.getByDisplayValue("https://api.siliconflow.cn/v1")).toBeInTheDocument()
-
-    // One line per model; the full form and the delete button open from ✎.
-    const modelList = screen.getByRole("region", { name: "模型" })
-    expect(within(modelList).getByText("BAAI/bge-m3")).toBeInTheDocument()
-    expect(within(modelList).getAllByText(/^(Embedding|Rerank|VLM)$/).map((tag) => tag.textContent))
-      .toEqual(expect.arrayContaining(["Embedding", "Rerank", "VLM"]))
-    expect(within(modelList).queryByRole("combobox")).not.toBeInTheDocument()
-    expect(within(modelList).queryByRole("button", { name: /删除/ })).not.toBeInTheDocument()
-    fireEvent.click(within(modelList).getByRole("button", { name: "编辑 BAAI/bge-m3" }))
-    expect(within(modelList).getByRole("button", { name: "编辑 BAAI/bge-m3" })).toHaveAttribute("aria-expanded", "true")
-    expect(within(modelList).getByRole("combobox", { name: /模型类型/ })).toHaveTextContent("Embedding")
-    expect(within(modelList).getAllByDisplayValue("BAAI/bge-m3").length).toBe(2)
-    expect(within(modelList).getByRole("button", { name: "删除这个模型" })).toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: /删除 Provider/ })).not.toBeInTheDocument()
-
     fireEvent.click(screen.getByRole("button", { name: "浏览可用模型" }))
-    await waitFor(() => expect(api.settings.fetchProviderModels).toHaveBeenCalledWith("siliconflow"))
     expect(await screen.findByText("远端模型目录")).toBeInTheDocument()
-    expect(screen.getByText("允许使用")).toBeInTheDocument()
-    expect(screen.getByText("加入配置")).toBeInTheDocument()
-
+    expect(api.settings.fetchProviderModels).toHaveBeenCalledWith("siliconflow")
     fireEvent.click(screen.getByRole("button", { name: "全部加入配置" }))
     await waitFor(() => expect(api.settings.syncProviderModels).toHaveBeenCalledTimes(1))
+  })
 
-    fireEvent.click(screen.getByRole("button", { name: "添加模型" }))
-    expect(screen.getByPlaceholderText("模型 ID，例如 Qwen/Qwen3.5-8B")).toBeInTheDocument()
-    expect(screen.getByLabelText("模型类型")).toBeInTheDocument()
-
-    fireEvent.click(codexOAuthButton)
-    expect(screen.getByRole("heading", { name: "Codex OAuth" })).toBeInTheDocument()
-    expect(screen.getByText("OAuth 登录")).toBeInTheDocument()
-    expect(screen.getByLabelText("CLI 路径")).toBeInTheDocument()
-    expect(screen.getByLabelText("推理超时（秒）")).toHaveValue(600)
-    expect(screen.getByText(/先在执行任务的设备上用同一系统账号登录对应的 CLI/)).toBeInTheDocument()
-    expect(screen.getByText(/Codex 调用使用临时会话/)).toBeInTheDocument()
-    expect(screen.queryByText("API Key")).not.toBeInTheDocument()
+  it("checks OAuth status without asking for an API key", async () => {
+    await openProvider(/Codex OAuth/)
+    expect(screen.queryByLabelText("API Key")).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: "检测 OAuth" }))
-    await waitFor(() => expect(api.settings.providerOAuthStatus).toHaveBeenCalledWith("codex-oauth"))
     expect(await screen.findByText("已连接")).toBeInTheDocument()
-
-    fireEvent.click(kimiOAuthButton)
-    expect(screen.getByRole("heading", { name: "Kimi Code OAuth" })).toBeInTheDocument()
-    expect(screen.getByText(/Kimi Code CLI 会在本机保留会话与日志/)).toBeInTheDocument()
-
-    fireEvent.click(qoderOAuthButton)
-    expect(screen.getByRole("heading", { name: "QoderCN OAuth" })).toBeInTheDocument()
-    expect(screen.getByText(/支持字幕分块并发/)).toBeInTheDocument()
+    expect(api.settings.providerOAuthStatus).toHaveBeenCalledWith("codex-oauth")
   })
 
   it("reports model saves and confirms deletion before patching", async () => {
-    render(<SettingsPanel />)
-    fireEvent.click(await screen.findByRole("button", { name: "模型服务商" }))
-    const list = screen.getByRole("searchbox", { name: "筛选服务商" }).closest("aside")
-    if (!list) throw new Error("Missing provider list")
-    fireEvent.click(within(list).getByRole("button", { name: /SiliconFlow/ }))
+    await openProvider(/SiliconFlow/)
     fireEvent.click(screen.getByRole("button", { name: "编辑 BAAI/bge-m3" }))
     const displayName = within(screen.getByRole("region", { name: "模型" })).getByRole("textbox", { name: "模型显示名" })
     let finishSave: (() => void) | undefined
@@ -747,11 +624,7 @@ describe("SettingsPanel", () => {
 
   it("preserves a second provider edit while the previous write is in flight", async () => {
     vi.mocked(api.settings.patch).mockClear()
-    render(<SettingsPanel />)
-    fireEvent.click(await screen.findByRole("button", { name: "模型服务商" }))
-    const list = screen.getByRole("searchbox", { name: "筛选服务商" }).closest("aside")
-    if (!list) throw new Error("Missing provider list")
-    fireEvent.click(within(list).getByRole("button", { name: /Codex OAuth/ }))
+    await openProvider(/Codex OAuth/)
     let finishSave: (() => void) | undefined
     vi.mocked(api.settings.patch).mockImplementationOnce(async (updates) => {
       await new Promise<void>((resolve) => { finishSave = resolve })

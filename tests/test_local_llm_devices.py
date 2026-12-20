@@ -1,12 +1,9 @@
 """Check local llama.cpp acceleration across supported desktop platforms."""
-import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from app.services.analysis import local_llm_runtime as module
 from app.core.compute_device import ComputeCapabilities
 
@@ -46,7 +43,7 @@ def test_local_model_health_bypasses_system_proxy(monkeypatch):
     monkeypatch.setenv("NO_PROXY", "")
     monkeypatch.setenv("no_proxy", "")
     server = HTTPServer(("127.0.0.1", 0), HealthHandler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
     thread.start()
     try:
         runtime = module.LocalLlamaCppRuntime()

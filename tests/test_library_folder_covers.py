@@ -1,53 +1,15 @@
 from __future__ import annotations
 
-import sys
-from pathlib import Path
+import json
 
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
+from library_api import OTHER, VIDEO, api as api, imported
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend'))
-
-from app.api.routes import library, pipeline, tasks
-from app.core import archive_sync, database, settings
-from app.core import library as library_core
+from app.core import database, library as library_core
 from app.core.archive_index import source_key
 from app.services.ingestion.platform.bilibili import collection as collections
 
-VIDEO = 'https://www.bilibili.com/video/BV1DK4y1b7bY'
-OTHER = 'https://www.bilibili.com/video/BV1xx411c7mD'
 THIRD = 'https://www.bilibili.com/video/BV1GJ411x7h7'
-
-
-@pytest.fixture
-def api(tmp_path, monkeypatch):
-    monkeypatch.setattr(settings, '_runtime_settings', settings.RuntimeSettings(data_root=str(tmp_path), allow_remote_filesystem=True))
-    database.reset_db_path(tmp_path)
-    database.init_db(tmp_path)
-    sync = archive_sync.ArchiveSyncService()
-    monkeypatch.setattr(archive_sync, '_sync_service', sync)
-
-    class Queue:
-        active_task_ids = set()
-
-        async def submit(self, task_id):
-            pass
-
-    monkeypatch.setattr(tasks, 'get_task_queue', Queue)
-    monkeypatch.setattr(collections, 'inspect_bilibili_collection', lambda _url: {'is_collection': False})
-    app = FastAPI()
-    for router in (library.router, pipeline.router, tasks.router):
-        app.include_router(router, prefix='/api')
-    with TestClient(app) as client:
-        yield client, sync
-    database.close_db()
-
-
-def imported(client, sources, **options):
-    response = client.post('/api/tasks/import', json={'sources': sources, **options})
-    assert response.status_code == 200, response.text
-    return response.json()['items']
 
 
 def only_folder(client):
@@ -57,7 +19,7 @@ def only_folder(client):
 
 
 def test_cover_follows_newest_content_until_one_is_chosen(api):
-    client, sync = api
+    client, _, sync = api
     target = client.post('/api/library/folders', json={'name': '课程'}).json()['id']
     first, second = (imported(client, [url])[0] for url in (VIDEO, OTHER))
     outside = imported(client, [THIRD])[0]
@@ -93,7 +55,7 @@ def test_cover_follows_newest_content_until_one_is_chosen(api):
 
 
 def test_collection_avatar_is_downloaded_once_and_failures_wait(api, monkeypatch):
-    client, _sync = api
+    client, _, _sync = api
     monkeypatch.setattr(collections, 'inspect_bilibili_collection', lambda _url: {
         'is_collection': True, 'collection_key': 'bilibili:ugc:42', 'title': '节目',
         'items': [{'content_key': source_key(VIDEO), 'url': VIDEO}],
@@ -114,7 +76,7 @@ def test_collection_avatar_is_downloaded_once_and_failures_wait(api, monkeypatch
 
 
 def test_old_collection_folder_looks_up_owner_and_backs_off_after_failure(api, monkeypatch):
-    client, _sync = api
+    client, _, _sync = api
     monkeypatch.setattr(collections, 'inspect_bilibili_collection', lambda _url: {
         'is_collection': True, 'collection_key': 'bilibili:ugc:7', 'title': '旧合集',
         'items': [{'content_key': source_key(VIDEO), 'url': VIDEO}],
@@ -137,7 +99,7 @@ def test_old_collection_folder_looks_up_owner_and_backs_off_after_failure(api, m
 
 
 def test_folder_auto_preview_prefers_items_with_thumbnails(api):
-    client, _sync = api
+    client, _, _sync = api
     target = client.post('/api/library/folders', json={'name': '混合目录'}).json()['id']
     with_thumb = imported(client, [VIDEO])[0]
     without_thumb = imported(client, [OTHER])[0]
@@ -148,7 +110,6 @@ def test_folder_auto_preview_prefers_items_with_thumbnails(api):
     _sync.flush_changes()
     conn = database._get_conn()
     for row in conn.execute('SELECT archive_id,snapshot FROM archive_sync_index WHERE deleted=0').fetchall():
-        import json
         snap = json.loads(row['snapshot'])
         has_thumb = (snap.get('metadata') or {}).get('source_url') == VIDEO
         snap['has_thumbnail'] = has_thumb

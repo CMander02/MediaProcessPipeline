@@ -1,11 +1,5 @@
-import sys
-from pathlib import Path
-
 import pytest
 from pydantic import ValidationError
-
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
 
 from app.core.settings import RuntimeSettings
 from app.services.ingestion.ytdlp import (

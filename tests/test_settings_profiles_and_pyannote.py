@@ -1,18 +1,14 @@
-import sys
 from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.api.routes import settings as settings_route  # noqa: E402
-from app.core.settings import (  # noqa: E402
+from app.api.routes import settings as settings_route
+from app.core.settings import (
     CustomLLMProfile,
     RuntimeSettings,
     _normalize_custom_profile_state,
 )
-from app.services.recognition.diarization import DiarizationService  # noqa: E402
+from app.services.recognition.diarization import DiarizationService
 
 
 def test_pyannote_device_is_independent_of_sherpa_device():

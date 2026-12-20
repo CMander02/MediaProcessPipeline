@@ -1,13 +1,7 @@
-import sys
-from pathlib import Path
-
 import pytest
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.core.settings import RuntimeSettings  # noqa: E402
-from app.services.ingestion import ytdlp  # noqa: E402
+from app.core.settings import RuntimeSettings
+from app.services.ingestion import ytdlp
 
 
 def _clear_proxy_env(monkeypatch):

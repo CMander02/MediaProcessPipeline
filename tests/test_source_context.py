@@ -1,23 +1,18 @@
 from __future__ import annotations
 
 import json
-import sys
-from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.services.analysis import llm as llm_module  # noqa: E402
-from app.services.analysis.source_context import (  # noqa: E402
+from app.services.analysis import llm as llm_module
+from app.services.analysis.source_context import (
     build_deterministic_source_context,
     build_source_context,
     canonicalize_text,
     merge_analysis_with_source,
     speaker_constraints,
 )
-from app.services.archiving.archive import ArchiveService, SUMMARY_TEMPLATE  # noqa: E402
+from app.services.archiving.archive import ArchiveService, SUMMARY_TEMPLATE
 
 
 def _apple_metadata() -> dict:

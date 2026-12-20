@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -13,21 +12,20 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
-
-from app.api.routes import pipeline as pipeline_routes  # noqa: E402
-from app.api.routes import sync as sync_routes  # noqa: E402
-from app.api.routes import tasks as task_routes  # noqa: E402
-from app.cli.client import MppClient, MppClientError  # noqa: E402
-from app.cli.commands import configuration, execution, operations, system, task  # noqa: E402
-from app.cli.context import CliContext, get_cli_context  # noqa: E402
-from app.cli.main import app  # noqa: E402
-from app.core import archive_sync, database, pipeline, queue, settings  # noqa: E402
-from app.core.library import get_library_service  # noqa: E402
-from app.core.paths import get_workspace_paths  # noqa: E402
-from app.models import Task, TaskStatus, TaskType  # noqa: E402
-from app.services import remote_archive_upload  # noqa: E402
-from app.services.ingestion.platform.bilibili.login import BilibiliLoginService  # noqa: E402
+from app.api.routes import pipeline as pipeline_routes
+from app.api.routes import sync as sync_routes
+from app.api.routes import tasks as task_routes
+from app.cli.client import MppClientError
+from cli_http import cli_client
+from app.cli.commands import configuration, execution, operations, system, task
+from app.cli.context import CliContext, get_cli_context
+from app.cli.main import app
+from app.core import archive_sync, database, pipeline, queue, settings
+from app.core.library import get_library_service
+from app.core.paths import get_workspace_paths
+from app.models import Task, TaskStatus, TaskType
+from app.services import remote_archive_upload
+from app.services.ingestion.platform.bilibili.login import BilibiliLoginService
 
 RAW = "1\n00:00:00,000 --> 00:00:02,000\nA transcript that survives the rerun.\n"
 ANALYSIS_FILES = (
@@ -439,20 +437,19 @@ def test_single_submit_and_unowned_staging_cleanup(workspace, tmp_path, monkeypa
     assert deleted == ["reuse.mp3", "skip.mp3", "bad.mp3"]
 
 
-def test_import_http_payload_preserves_webhook_and_omits_unspecified_folder(monkeypatch):
+def test_import_http_payload_preserves_webhook_and_omits_unspecified_folder():
     seen = []
 
     def respond(request):
         seen.append(json.loads(request.content))
         return httpx.Response(200, json={"items": []})
 
-    api = MppClient(base_url="https://example.test")
-    with httpx.Client(
-        base_url="https://example.test", transport=httpx.MockTransport(respond)
-    ) as http:
-        monkeypatch.setattr(api, "_client", http)
+    api = cli_client(respond, base_url="https://example.test")
+    try:
         api.import_tasks(["https://example.test/a"], webhook_url="https://example.test/hook")
         api.import_tasks(["https://example.test/b"], folder_id="xyz")
+    finally:
+        api.close()
     assert "folder_id" not in seen[0]
     assert seen[0]["webhook_url"] == "https://example.test/hook"
     assert seen[1]["folder_id"] == "xyz"
@@ -927,8 +924,7 @@ def test_platform_cookies_are_saved_on_daemon_without_echo(workspace, monkeypatc
     monkeypatch.setattr(settings, "patch_runtime_settings", persist)
     monkeypatch.setattr(routes, "patch_runtime_settings", persist)
     with api_for(pipeline_routes.router, routes.router) as http:
-        server = MppClient()
-        monkeypatch.setattr(server, "_client", http)
+        server = cli_client(http)
         monkeypatch.setattr(configuration, "client", lambda: server)
         for platform, cookie in (
             ("bilibili", "SESSDATA=bili-fixture; bili_jct=csrf-fixture; DedeUserID=123"),

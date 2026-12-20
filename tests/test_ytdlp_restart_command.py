@@ -6,10 +6,9 @@ from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "backend"))
-
 from app.services.ingestion import ytdlp_version
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.mark.parametrize("launch", [

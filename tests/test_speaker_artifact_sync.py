@@ -1,18 +1,13 @@
 from __future__ import annotations
 
 import json
-import sys
-from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.api.routes import voiceprints as voiceprint_route  # noqa: E402
-from app.services.analysis import artifact_sync  # noqa: E402
+from app.api.routes import voiceprints as voiceprint_route
+from app.services.analysis import artifact_sync
 
 
 def test_speaker_rename_updates_text_json_and_sqlite_mirrors(tmp_path, monkeypatch):

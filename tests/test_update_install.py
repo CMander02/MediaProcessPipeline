@@ -4,16 +4,12 @@ from __future__ import annotations
 
 import json
 import sys
-from pathlib import Path
 from types import SimpleNamespace
 
 from typer.testing import CliRunner
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.cli.commands import system as system_cmd  # noqa: E402
-from app.cli.main import app  # noqa: E402
+from app.cli.commands import system as system_cmd
+from app.cli.main import app
 
 
 def test_update_install_dry_run_verifies_windows_setup_and_skips_exec(monkeypatch, tmp_path):

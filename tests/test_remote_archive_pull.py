@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import sys
 from pathlib import Path
 from urllib.parse import quote
 from uuid import UUID, uuid4
@@ -13,18 +12,15 @@ import pytest
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import Response
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.api.routes import sync as sync_route  # noqa: E402
-from app.core import database  # noqa: E402
-from app.core import settings as settings_module  # noqa: E402
-from app.core.archive_sync import get_archive_sync_service, recover_archive_imports  # noqa: E402
-from app.core.events import get_event_bus  # noqa: E402
-from app.core.settings import RuntimeSettings  # noqa: E402
-from app.models import Task, TaskStatus, TaskType  # noqa: E402
-from app.services import remote_archive_pull as pull  # noqa: E402
-from app.services.remote_archive_upload import RemoteArchiveUploadService, _normalized_server_url  # noqa: E402
+from app.api.routes import sync as sync_route
+from app.core import database
+from app.core import settings as settings_module
+from app.core.archive_sync import get_archive_sync_service, recover_archive_imports
+from app.core.events import get_event_bus
+from app.core.settings import RuntimeSettings
+from app.models import Task, TaskStatus, TaskType
+from app.services import remote_archive_pull as pull
+from app.services.remote_archive_upload import RemoteArchiveUploadService, _normalized_server_url
 
 
 class RemoteServer:

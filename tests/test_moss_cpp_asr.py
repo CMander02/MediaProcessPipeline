@@ -1,11 +1,9 @@
-import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
+from app.services.recognition import moss_cpp_asr as moss_mod
+from app.services.recognition.moss_cpp_asr import MossCppASRService
 
-from app.services.recognition import moss_cpp_asr as moss_mod  # noqa: E402
-from app.services.recognition.moss_cpp_asr import MossCppASRService  # noqa: E402
+ROOT = Path(__file__).resolve().parent.parent
 
 
 def test_moss_cpp_normalizes_segments_and_speaker_labels():

@@ -12,16 +12,15 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
+from app.api.routes import pipeline, settings as settings_route, tasks
+from app.core import database, pipeline as pipeline_core, queue as queue_module, settings as settings_module
+from app.core.events import EventBus
+from app.core.settings import RuntimeSettings
+from app.models import Task, TaskStatus, TaskType
+from app.services.ingestion.platform.bilibili import auth as bilibili_auth
+from app.services.ingestion.platform.bilibili import collection as bilibili_collection
 
-from app.api.routes import pipeline, settings as settings_route, tasks  # noqa: E402
-from app.core import database, pipeline as pipeline_core, queue as queue_module, settings as settings_module  # noqa: E402
-from app.core.events import EventBus  # noqa: E402
-from app.core.settings import RuntimeSettings  # noqa: E402
-from app.models import Task, TaskStatus, TaskType  # noqa: E402
-from app.services.ingestion.platform.bilibili import auth as bilibili_auth  # noqa: E402
-from app.services.ingestion.platform.bilibili import collection as bilibili_collection  # noqa: E402
+pytestmark = pytest.mark.usefixtures("media_dns")
 
 
 class FakeQueue:
@@ -211,92 +210,41 @@ def test_bilibili_collection_api_returns_selection(tmp_path, monkeypatch):
     assert response.json()["items"][0]["title"] == "第一集"
 
 
-def test_create_task_normalizes_schemeless_bilibili_opus(tmp_path, monkeypatch):
-    client, queue = _client(tmp_path, monkeypatch)
-
-    task = client.post(
-        "/api/tasks",
-        json={
-            "task_type": "pipeline",
-            "source": "bilibili.com/opus/1220469846869803016?spm_id_from=333.1365.0.0",
-        },
-    )
-
-    assert task.status_code == 200
-    data = task.json()
-    assert data["source"] == "https://bilibili.com/opus/1220469846869803016?spm_id_from=333.1365.0.0"
-    assert data["platform"] == "bilibili_opus"
-    assert data["content_subtype"] == "image_note"
-    assert data["flow"]["id"] == "url_image_note"
-    assert queue.submitted == [UUID(data["id"])]
-
-    metadata_path = Path(data["result"]["output_dir"]) / "metadata.json"
-    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-    assert metadata["source_url"] == data["source"]
-    assert metadata["platform"] == "bilibili_opus"
-
-
-def test_create_task_resolves_bilibili_short_opus(tmp_path, monkeypatch):
-    resolved_url = "https://m.bilibili.com/opus/1222911198638374913?share_source=COPY"
+def test_bilibili_notes_resolve_before_submission_and_persist_metadata(tmp_path, monkeypatch):
+    resolved = "https://m.bilibili.com/opus/1222911198638374913?share_source=COPY"
     monkeypatch.setattr(
         "app.services.ingestion.platform.source_urls._resolve_bilibili_short_url",
-        lambda url: resolved_url,
+        lambda url: resolved,
     )
     client, queue = _client(tmp_path, monkeypatch)
-
-    task = client.post(
-        "/api/tasks",
-        json={"task_type": "pipeline", "source": "https://b23.tv/fUzR8hQ"},
-    )
-
-    assert task.status_code == 200
-    data = task.json()
-    assert data["source"] == resolved_url
-    assert data["platform"] == "bilibili_opus"
-    assert data["content_subtype"] == "image_note"
-    assert data["flow"]["id"] == "url_image_note"
-    assert queue.submitted == [UUID(data["id"])]
-
-    metadata_path = Path(data["result"]["output_dir"]) / "metadata.json"
-    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-    assert metadata["source_url"] == resolved_url
-    assert metadata["platform"] == "bilibili_opus"
+    note = "bilibili.com/opus/1220469846869803016?spm_id_from=333.1365.0.0"
+    for source, expected in [(note, f"https://{note}"), ("https://b23.tv/fUzR8hQ", resolved)]:
+        task = client.post("/api/tasks", json={"task_type": "pipeline", "source": source})
+        assert task.status_code == 200, source
+        data = task.json()
+        assert data["source"] == expected
+        assert data["platform"] == "bilibili_opus"
+        assert data["content_subtype"] == "image_note"
+        assert data["flow"]["id"] == "url_image_note"
+        assert queue.submitted[-1] == UUID(data["id"])
+        path = Path(data["result"]["output_dir"]) / "metadata.json"
+        metadata = json.loads(path.read_text(encoding="utf-8"))
+        assert metadata["source_url"] == expected
+        assert metadata["platform"] == "bilibili_opus"
+    assert len(queue.submitted) == 2
 
 
-def test_create_task_accepts_bare_bilibili_bvid(tmp_path, monkeypatch):
+def test_bilibili_video_ids_use_platform_subtitles_with_or_without_scheme(tmp_path, monkeypatch):
     client, queue = _client(tmp_path, monkeypatch)
-
-    task = client.post(
-        "/api/tasks",
-        json={"task_type": "pipeline", "source": "BV1XM411M7eD"},
-    )
-
-    assert task.status_code == 200
-    data = task.json()
-    assert data["source"] == "BV1XM411M7eD"
-    assert data["platform"] == "bilibili_video"
-    assert data["flow"]["id"] == "url_platform_video_subtitle"
-    assert queue.submitted == [UUID(data["id"])]
-
-
-def test_create_task_recovers_malformed_https_bilibili_bvid(tmp_path, monkeypatch):
-    client, queue = _client(tmp_path, monkeypatch)
-
-    task = client.post(
-        "/api/tasks",
-        json={
-            "task_type": "pipeline",
-            "source": "https://BV1XM411M7eD",
-            "options": {"force_asr": False},
-        },
-    )
-
-    assert task.status_code == 200
-    data = task.json()
-    assert data["source"] == "https://BV1XM411M7eD"
-    assert data["platform"] == "bilibili_video"
-    assert data["flow"]["id"] == "url_platform_video_subtitle"
-    assert queue.submitted == [UUID(data["id"])]
+    for source in ["BV1XM411M7eD", "https://BV1XM411M7eE"]:
+        task = client.post("/api/tasks", json={"task_type": "pipeline", "source": source})
+        assert task.status_code == 200, source
+        data = task.json()
+        assert data["source"] == source
+        assert data["platform"] == "bilibili_video"
+        assert data["flow"]["id"] == "url_platform_video_subtitle"
+        assert queue.submitted[-1] == UUID(data["id"])
+    assert len(queue.submitted) == 2
 
 
 def test_backend_settings_and_platform_api_smoke(tmp_path, monkeypatch):
@@ -503,7 +451,8 @@ def test_bilibili_opus_note_cover_thumbnail_is_cached_in_metadata(tmp_path):
         assert thumbnail.size[1] <= 480
 
 
-def test_main_app_lifespan_auth_and_task_submission_smoke(tmp_path, monkeypatch):
+@pytest.mark.parametrize("auto_update", [False, True])
+def test_lifespan_registers_queue_and_drains_startup_maintenance(tmp_path, monkeypatch, auto_update):
     from app import main as app_main
     from app.services.ingestion import ytdlp_version
 
@@ -512,13 +461,15 @@ def test_main_app_lifespan_auth_and_task_submission_smoke(tmp_path, monkeypatch)
         api_token="",
         allow_remote_filesystem=True,
         max_download_concurrency=1,
-        ytdlp_auto_update=False,
+        ytdlp_auto_update=auto_update,
     )
     monkeypatch.setattr(settings_module, "_runtime_settings", settings)
     monkeypatch.setattr(settings_module, "_save_settings_to_file", lambda _settings: None)
     monkeypatch.setattr(app_main, "get_runtime_settings", lambda: settings)
     monkeypatch.setattr(pipeline_core, "get_runtime_settings", lambda: settings)
-    monkeypatch.setattr(ytdlp_version, "warn_if_stale", lambda: None)
+    maintenance = []
+    monkeypatch.setattr(ytdlp_version, "warn_if_stale", lambda: maintenance.append("warn"))
+    monkeypatch.setattr(ytdlp_version, "auto_update_on_startup", lambda enabled: maintenance.append(enabled))
     database.reset_db_path(tmp_path)
 
     class LifecycleQueue(FakeQueue):
@@ -545,67 +496,16 @@ def test_main_app_lifespan_auth_and_task_submission_smoke(tmp_path, monkeypatch)
         assert queue.started is True
         assert queue.pipeline_fn is app_main.process_task
 
-        blocked = client.post(
-            "/api/tasks",
-            json={"task_type": "pipeline", "source": str(tmp_path / "demo.mp4")},
-        )
-        assert blocked.status_code == 403
-
-        created = client.post(
-            "/api/tasks",
-            json={"task_type": "pipeline", "source": str(tmp_path / "demo.mp4")},
-            headers={"X-Requested-With": "XMLHttpRequest"},
-        )
-        assert created.status_code == 200
-        assert queue.submitted == [UUID(created.json()["id"])]
+        if not auto_update:
+            task = {"task_type": "pipeline", "source": str(tmp_path / "demo.mp4")}
+            assert client.post("/api/tasks", json=task).status_code == 403
+            assert not queue.submitted
+            created = client.post("/api/tasks", json=task, headers={"X-Requested-With": "XMLHttpRequest"})
+            assert created.status_code == 200
+            assert queue.submitted == [UUID(created.json()["id"])]
 
     assert queue.stopped is True
-
-
-def test_main_app_lifespan_auto_updates_ytdlp_when_enabled(tmp_path, monkeypatch):
-    from app import main as app_main
-    from app.services.ingestion import ytdlp_version
-
-    settings = RuntimeSettings(
-        data_root=str(tmp_path),
-        api_token="",
-        max_download_concurrency=1,
-        ytdlp_auto_update=True,
-    )
-    monkeypatch.setattr(settings_module, "_runtime_settings", settings)
-    monkeypatch.setattr(settings_module, "_save_settings_to_file", lambda _settings: None)
-    monkeypatch.setattr(app_main, "get_runtime_settings", lambda: settings)
-    monkeypatch.setattr(pipeline_core, "get_runtime_settings", lambda: settings)
-    database.reset_db_path(tmp_path)
-
-    auto_update_calls: list[bool] = []
-    monkeypatch.setattr(ytdlp_version, "auto_update_on_startup", lambda enabled: auto_update_calls.append(enabled))
-    monkeypatch.setattr(ytdlp_version, "warn_if_stale", lambda: (_ for _ in ()).throw(AssertionError("warn_if_stale should not run")))
-
-    class LifecycleQueue(FakeQueue):
-        def __init__(self) -> None:
-            super().__init__()
-            self.started = False
-            self.stopped = False
-
-        def set_pipeline(self, fn) -> None:
-            self.pipeline_fn = fn
-
-        async def start(self) -> None:
-            self.started = True
-
-        async def stop(self) -> None:
-            self.stopped = True
-
-    queue = LifecycleQueue()
-    monkeypatch.setattr(app_main, "get_task_queue", lambda: queue)
-
-    with TestClient(app_main.app):
-        assert queue.started is True
-
-    assert queue.stopped is True
-    # Startup maintenance runs in the background and is drained on shutdown.
-    assert auto_update_calls == [True]
+    assert maintenance == ([True] if auto_update else ["warn"])
 
 
 def test_ytdlp_settings_endpoints_report_status_and_schedule_restart(tmp_path, monkeypatch):
@@ -1026,14 +926,14 @@ async def test_real_task_queue_delete_running_task_removes_record_and_output_dir
 
     async def fake_pipeline(_task_id: UUID, _download_worker_call: bool) -> None:
         started.set()
-        await asyncio.sleep(30)
+        await asyncio.Event().wait()
 
     task_queue.set_pipeline(fake_pipeline)
     await task_queue.start()
     try:
         await task_queue.submit(task.id)
         await asyncio.wait_for(started.wait(), timeout=5)
-        result = await task_queue.delete(task.id)
+        result = await asyncio.wait_for(task_queue.delete(task.id), timeout=5)
     finally:
         await task_queue.stop()
 

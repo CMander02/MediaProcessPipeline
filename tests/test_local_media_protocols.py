@@ -13,8 +13,6 @@ from types import SimpleNamespace
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
-
 from app.core.pipeline_steps.participant_evidence import _extract_frame
 from app.core.pipeline_steps.sources import _extract_audio_from_video
 from app.services.recognition.chunking import ASRChunker, AudioChunk
@@ -53,7 +51,7 @@ def malicious_playlist(tmp_path):
             pass
 
     server = HTTPServer(("localhost", 0), Canary)
-    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
     worker.start()
     playlist = tmp_path / "下载音频.m3u8"
     playlist.write_text(

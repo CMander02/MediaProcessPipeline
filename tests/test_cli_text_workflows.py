@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import shlex
-import sys
 from pathlib import Path
 from uuid import uuid4
 from zipfile import ZipFile
@@ -13,26 +12,25 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
-
-from app.api.routes import filesystem as filesystem_routes  # noqa: E402
-from app.api.routes import library as library_routes  # noqa: E402
-from app.api.routes import pipeline as pipeline_routes  # noqa: E402
-from app.api.routes import search as search_routes  # noqa: E402
-from app.api.routes import sync as sync_routes  # noqa: E402
-from app.api.routes import tasks as task_routes  # noqa: E402
-from app.cli.client import MppClient, MppClientError  # noqa: E402
-from app.cli.commands import archive, read, search, task_views  # noqa: E402
-from app.cli.commands import library as folder_commands  # noqa: E402
-from app.cli.main import app  # noqa: E402
-from app.core import archive_sync, database, queue, settings  # noqa: E402
-from app.core.archive_lifecycle import get_archive_lifecycle  # noqa: E402
-from app.core.artifacts import get_artifact_store  # noqa: E402
-from app.core.content_identity import task_content_key  # noqa: E402
-from app.core.library import get_library_service  # noqa: E402
-from app.core.media_retention import record_media  # noqa: E402
-from app.models import Task, TaskStatus, TaskType  # noqa: E402
-from app.services import transcript_search  # noqa: E402
+from app.api.routes import filesystem as filesystem_routes
+from app.api.routes import library as library_routes
+from app.api.routes import pipeline as pipeline_routes
+from app.api.routes import search as search_routes
+from app.api.routes import sync as sync_routes
+from app.api.routes import tasks as task_routes
+from app.cli.client import MppClientError
+from cli_http import cli_client
+from app.cli.commands import archive, read, search, task_views
+from app.cli.commands import library as folder_commands
+from app.cli.main import app
+from app.core import archive_sync, database, queue, settings
+from app.core.archive_lifecycle import get_archive_lifecycle
+from app.core.artifacts import get_artifact_store
+from app.core.content_identity import task_content_key
+from app.core.library import get_library_service
+from app.core.media_retention import record_media
+from app.models import Task, TaskStatus, TaskType
+from app.services import transcript_search
 
 runner = CliRunner()
 TITLE = 'A "Quoted" Interview'
@@ -430,10 +428,8 @@ def test_online_search_filters_before_cue_sampling(library, monkeypatch):
     server = FastAPI()
     server.include_router(search_routes.router, prefix="/api")
 
-    api = MppClient("http://localhost:18000")
-    api.close()
     with TestClient(server) as test_server:
-        api._client = test_server
+        api = cli_client(test_server)
         monkeypatch.setattr(api, "ping", lambda: True)
         monkeypatch.setattr(api, "list_archives_paged", lambda **kw: {"archives": []})
         _connect(monkeypatch, api)
@@ -601,9 +597,7 @@ def test_client_filesystem_uses_existing_owner_and_optimistic_lock():
         calls.append((request.method, request.url.path, dict(request.url.params), request.content))
         return httpx.Response(200, json={"success": True})
 
-    api = MppClient("http://localhost:18000")
-    api.close()
-    api._client = httpx.Client(base_url=api.base_url, transport=httpx.MockTransport(handler))
+    api = cli_client(handler)
     try:
         api.fs_read("/foo.txt", task_id=task_id)
         api.fs_write("/foo.txt", "new", task_id=task_id, expected_content="")
@@ -633,13 +627,7 @@ def folder_api(library, monkeypatch):
         calls = []
         http.event_hooks["request"].append(lambda request: calls.append(request.url.path))
 
-        def connect():
-            api = MppClient()
-            api.close()
-            api._client = http
-            return api
-
-        monkeypatch.setattr(folder_commands, "client", connect)
+        monkeypatch.setattr(folder_commands, "client", lambda: cli_client(http))
         yield calls
 
 

@@ -1,18 +1,14 @@
 import logging
 import sys
-from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.core.pipeline import _require_audio_file  # noqa: E402
-from app.core.settings import RuntimeSettings  # noqa: E402
-from app.services.preprocessing import uvr as uvr_mod  # noqa: E402
-from app.services.preprocessing.uvr import UVRService  # noqa: E402
+from app.core.pipeline import _require_audio_file
+from app.core.settings import RuntimeSettings
+from app.services.preprocessing import uvr as uvr_mod
+from app.services.preprocessing.uvr import UVRService
 
 
 class EmptySeparator:

@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
-from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import numpy as np
@@ -13,16 +12,13 @@ import pytest
 import soundfile as sf
 from pydantic import ValidationError
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.core import settings as settings_mod  # noqa: E402
-from app.core.settings import RuntimeSettings  # noqa: E402
-from app.services.analysis import llm as llm_mod  # noqa: E402
-from app.services.analysis import speaker_identity, speaker_review  # noqa: E402
-from app.services.analysis.long_text import record_windows  # noqa: E402
-from app.services.preprocessing import uvr as uvr_mod  # noqa: E402
-from app.services.preprocessing.uvr import UVRService, detect_background_music  # noqa: E402
+from app.core import settings as settings_mod
+from app.core.settings import RuntimeSettings
+from app.services.analysis import llm as llm_mod
+from app.services.analysis import speaker_identity, speaker_review
+from app.services.analysis.long_text import record_windows
+from app.services.preprocessing import uvr as uvr_mod
+from app.services.preprocessing.uvr import UVRService, detect_background_music
 
 
 @pytest.mark.asyncio

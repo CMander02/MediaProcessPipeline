@@ -1,15 +1,9 @@
-import sys
-from pathlib import Path
-
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.core.pipeline import (  # noqa: E402
+from app.core.pipeline import (
     _fallback_note_analysis,
     _fallback_note_mindmap,
     _fallback_note_summary,
 )
-from app.models import MediaMetadata  # noqa: E402
+from app.models import MediaMetadata
 
 
 ARTICLE_TEXT = """### 网页正文

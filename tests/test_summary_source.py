@@ -1,14 +1,8 @@
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
 import pytest
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.services.analysis import summary_source  # noqa: E402, I001
+from app.services.analysis import summary_source
 
 
 def _srt(*rows: tuple[int, str, str]) -> str:

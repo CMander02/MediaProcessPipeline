@@ -1,15 +1,9 @@
-import sys
-from pathlib import Path
-
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.core.model_router import (  # noqa: E402
+from app.core.model_router import (
     resolve_deepseek_llm_binding,
     resolve_llm_binding,
     resolve_polish_llm_binding,
 )
-from app.core.settings import CustomLLMProfile, RuntimeSettings  # noqa: E402
+from app.core.settings import CustomLLMProfile, RuntimeSettings
 
 
 def test_deepseek_summary_binding_enables_thinking_and_effort():

@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from test_library_folders import api, VIDEO, imported, folder
+from library_api import VIDEO, api as api, folder, imported
 from app.core import database, queue as queue_module
 from app.core.archive_index import source_key
 from app.core.library import get_library_service

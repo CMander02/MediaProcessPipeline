@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import "@testing-library/jest-dom/vitest"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { SubmitPage } from "./submit-page"
@@ -41,10 +41,22 @@ function collection(): BilibiliCollectionResult {
     })),
   }
 }
+async function inspectLink(url: string) {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+  try {
+    enter(url)
+    expect(api.pipeline.bilibiliCollection).not.toHaveBeenCalled()
+    // Metadata is debounced. The returned directory schedules a second library lookup.
+    await act(async () => { await vi.runOnlyPendingTimersAsync() })
+    await act(async () => { await vi.runOnlyPendingTimersAsync() })
+  } finally {
+    vi.useRealTimers()
+  }
+}
 async function showCollection(data: BilibiliCollectionResult) {
   vi.mocked(api.pipeline.bilibiliCollection).mockResolvedValue(data)
-  enter(data.items[0].url)
-  await screen.findByRole("button", { name: /选择其他视频/ })
+  await inspectLink(data.items[0].url)
+  expect(screen.getByRole("button", { name: /选择其他视频/ })).toBeEnabled()
 }
 const openCollection = () => fireEvent.click(screen.getByRole("button", { name: /选择其他视频/ }))
 
@@ -196,8 +208,8 @@ describe("collection selection", () => {
     const data = collection()
     vi.mocked(api.pipeline.bilibiliCollection).mockRejectedValueOnce(new Error("offline")).mockResolvedValue(data)
     render(<SubmitPage />)
-    enter(data.items[0].url)
-    fireEvent.click(await screen.findByRole("button", { name: "重新读取目录" }))
+    await inspectLink(data.items[0].url)
+    fireEvent.click(screen.getByRole("button", { name: "重新读取目录" }))
     await screen.findByRole("button", { name: /选择其他视频/ })
     openCollection()
     expect(screen.getByLabelText("选择 第一集")).toBeChecked()
@@ -210,9 +222,11 @@ describe("collection selection", () => {
     data.current_item_id = data.items[0].id
     vi.mocked(api.pipeline.bilibiliCollection).mockResolvedValue(data)
     render(<SubmitPage />)
-    enter("https://www.bilibili.com/video/BV0000000201")
-    await waitFor(() => expect(vi.mocked(api.archives.lookup).mock.calls.some(([sources]) => sources.length === 200)).toBe(true), { timeout: 2000 })
-    expect(vi.mocked(api.archives.lookup).mock.calls.every(([sources]) => sources.length <= 200)).toBe(true)
+    const pasted = "https://www.bilibili.com/video/BV0000000201"
+    await inspectLink(pasted)
+    const batches = vi.mocked(api.archives.lookup).mock.calls.map(([sources]) => sources)
+    expect(Math.max(...batches.map((batch) => batch.length))).toBe(200)
+    expect(new Set(batches.flat())).toEqual(new Set([pasted, ...data.items.map((item) => item.url)]))
   })
 
   it("labels incomplete directories and selects only loaded members", async () => {
@@ -270,16 +284,12 @@ describe("submission", () => {
     }))
   })
 
-  it("sends an explicit unclassified choice separately from automatic collection assignment", async () => {
-    render(<SubmitPage />)
-    enter("https://example.com/without-folder")
-    fireEvent.change(screen.getByLabelText("导入到文件夹"), { target: { value: "none" } })
-    await submit()
-    await waitFor(() => expect(api.tasks.importSources).toHaveBeenCalledWith(["https://example.com/without-folder"], { force_asr: false, workflow: DEFAULT_WORKFLOW }, { folder_id: null }))
-  })
-  it("uses explicit ASR options for ordinary pasted links", async () => {
+  it("submits ordinary links with explicit ASR options and honors switching back to unclassified", async () => {
     render(<SubmitPage />)
     enter("https://youtu.be/aaaaaaaaaaa\nhttps://example.com/video")
+    const folder = screen.getByLabelText("导入到文件夹")
+    fireEvent.change(folder, { target: { value: "auto" } })
+    fireEvent.change(folder, { target: { value: "none" } })
     await submit()
     await waitFor(() => expect(api.tasks.importSources).toHaveBeenCalledWith(["https://youtu.be/aaaaaaaaaaa", "https://example.com/video"], { force_asr: false, workflow: DEFAULT_WORKFLOW }, { folder_id: null }))
     expect(navigate).not.toHaveBeenCalled()

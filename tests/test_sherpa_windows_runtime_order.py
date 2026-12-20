@@ -6,7 +6,7 @@ import pytest
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows DLL loader regression")
-def test_sherpa_cuda_can_preload_before_onnxruntime_in_fresh_process():
+def test_sherpa_cuda_can_preload_before_onnxruntime_in_fresh_process(tmp_path):
     if importlib.util.find_spec("sherpa_onnx") is None:
         pytest.skip("sherpa-onnx is unavailable")
     if importlib.util.find_spec("onnxruntime") is None:
@@ -14,12 +14,11 @@ def test_sherpa_cuda_can_preload_before_onnxruntime_in_fresh_process():
 
     probe = """
 from pathlib import Path
-import tempfile
+import sys
 
 import sherpa_onnx
 
-root = Path(tempfile.mkdtemp())
-model = root / 'identity.onnx'
+model = Path(sys.argv[1]) / 'identity.onnx'
 from onnx import TensorProto, helper, save
 graph = helper.make_graph(
     [helper.make_node('Identity', ['input'], ['output'])],
@@ -36,7 +35,7 @@ ort.InferenceSession(str(model), providers=['CPUExecutionProvider'])
 print(sherpa_onnx.__version__)
 """
     completed = subprocess.run(
-        [sys.executable, "-c", probe],
+        [sys.executable, "-c", probe, str(tmp_path)],
         capture_output=True,
         text=True,
         encoding="utf-8",

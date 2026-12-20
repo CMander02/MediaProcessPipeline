@@ -1,15 +1,11 @@
-import sys
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
-
-from app.core.model_router import resolve_llm_binding  # noqa: E402
-from app.core.settings import RuntimeSettings  # noqa: E402
-from app.services.analysis.llm import LLMService  # noqa: E402
+from app.core.model_router import resolve_llm_binding
+from app.core.settings import RuntimeSettings
+from app.services.analysis.llm import LLMService
 
 
 def _client(monkeypatch, *, content, finish_reason):

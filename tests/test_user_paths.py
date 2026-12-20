@@ -1,11 +1,7 @@
 """Fresh installs use platform user storage; configured libraries stay explicit."""
 
-import sys
-from pathlib import Path
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 from app.core import user_paths
 from app.core.config import Settings

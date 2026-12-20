@@ -1,17 +1,13 @@
 from __future__ import annotations
 
 import asyncio
-import sys
-from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
-
-from app.core.async_utils import gather_cancel_on_error  # noqa: E402
-from app.core.settings import RuntimeSettings  # noqa: E402
-from app.services.analysis import llm as llm_module  # noqa: E402
-from app.services.analysis.llm import LLMService  # noqa: E402
+from app.core.async_utils import gather_cancel_on_error
+from app.core.settings import RuntimeSettings
+from app.services.analysis import llm as llm_module
+from app.services.analysis.llm import LLMService
 
 
 @pytest.mark.asyncio

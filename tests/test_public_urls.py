@@ -5,16 +5,14 @@ import shutil
 import socket
 import ssl
 import subprocess
-import sys
 import threading
 import urllib.error
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import httpx
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 from app.core import public_urls
 
@@ -82,6 +80,10 @@ def test_dns_failures_are_closed(monkeypatch):
 
 @pytest.fixture
 def http_server(monkeypatch):
+    # Plain HTTP on loopback needs no CA file. The HTTPS tests use their own TLS context.
+    monkeypatch.setattr(public_urls, "PublicHTTPTransport", partial(
+        public_urls.PublicHTTPTransport, verify=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ))
     received = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -133,7 +135,7 @@ def http_server(monkeypatch):
             pass
 
     server = ThreadingHTTPServer(("localhost", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
     thread.start()
     real_resolve = socket.getaddrinfo
     real_connect = socket.create_connection
@@ -402,7 +404,7 @@ def test_https_uses_original_certificate_name_with_pinned_ip(tmp_path, monkeypat
 
     server = ThreadingHTTPServer(("localhost", 0), Handler)
     server.socket = server_ssl.wrap_socket(server.socket, server_side=True)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
     thread.start()
     real_connect, real_resolve = socket.create_connection, socket.getaddrinfo
 
@@ -430,7 +432,7 @@ def test_https_uses_original_certificate_name_with_pinned_ip(tmp_path, monkeypat
             pass
 
     proxy = ThreadingHTTPServer(("localhost", 0), Proxy)
-    proxy_thread = threading.Thread(target=proxy.serve_forever, daemon=True)
+    proxy_thread = threading.Thread(target=proxy.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
     proxy_thread.start()
 
     def resolve(host, port, *args, **kwargs):
@@ -467,81 +469,59 @@ def test_https_uses_original_certificate_name_with_pinned_ip(tmp_path, monkeypat
         proxy_thread.join(timeout=3)
 
 
-def test_background_browser_uses_public_transport_for_navigation(http_server):
-    playwright = pytest.importorskip("playwright.sync_api")
-    from app.services.ingestion.public_browser import protect_browser_context
+class TestBackgroundBrowser:
+    @pytest.fixture(scope="class")
+    def browser(self):
+        playwright = pytest.importorskip("playwright.sync_api")
+        with playwright.sync_playwright() as session:
+            if not Path(session.chromium.executable_path).exists():
+                pytest.skip("Playwright Chromium is not installed")
+            with session.chromium.launch(headless=True) as browser:
+                yield browser
 
-    received, _, _ = http_server
-    with playwright.sync_playwright() as session:
-        if not Path(session.chromium.executable_path).exists():
-            pytest.skip("Playwright Chromium is not installed")
-        browser = session.chromium.launch(headless=True)
-        try:
-            context = protect_browser_context(browser.new_context(service_workers="block"))
-            page = context.new_page()
-            page.goto("http://media.example/content")
-            assert "PUBLIC_CONTENT" in page.content()
-            with pytest.raises(playwright.Error, match="ERR_BLOCKED_BY_CLIENT"):
-                page.goto("http://media.example/private-redirect")
-            assert "/canary" not in [item[0] for item in received]
-            context.close()
-        finally:
-            browser.close()
+    @pytest.fixture
+    def page(self, browser, http_server):
+        from app.services.ingestion.public_browser import protect_browser_context
 
+        with browser.new_context(service_workers="block") as context:
+            protect_browser_context(context)
+            yield context.new_page()
 
-def test_background_browser_redirect_preserves_url_origin_and_cookies(http_server):
-    playwright = pytest.importorskip("playwright.sync_api")
-    from app.services.ingestion.public_browser import goto_public_page, protect_browser_context
+    def test_navigation_and_subresources_reject_unsafe_redirects(self, page, http_server):
+        from playwright.sync_api import Error
 
-    received, _, _ = http_server
-    with playwright.sync_playwright() as session:
-        if not Path(session.chromium.executable_path).exists():
-            pytest.skip("Playwright Chromium is not installed")
-        browser = session.chromium.launch(headless=True)
-        try:
-            context = protect_browser_context(browser.new_context(service_workers="block"))
-            context.add_cookies(
-                [{"name": "initial", "value": "present", "domain": "media.example", "path": "/"}]
-            )
-            page = context.new_page()
-            goto_public_page(page, "http://media.example/cookie-redirect")
-            assert page.url == "http://other.example/dir/article"
-            assert page.evaluate("document.baseURI") == "http://other.example/dir/article"
-            assert page.evaluate("location.origin") == "http://other.example"
-            assert page.locator("a").evaluate("link => link.href") == "http://other.example/dir/next"
-            cookies = {item["name"]: item for item in context.cookies()}
-            assert "initial" not in cookies
-            assert cookies["session"]["domain"] == "media.example"
-            assert cookies["session"]["httpOnly"] is True
-            assert cookies["session"]["sameSite"] == "Strict"
-            assert cookies["article"]["domain"] == "other.example"
-            assert cookies["article"]["httpOnly"] is True
-            assert [item[0] for item in received] == [
-                "/cookie-redirect", "/cookie-next", "/dir/article"
-            ]
-            context.close()
-        finally:
-            browser.close()
+        received, _, _ = http_server
+        page.goto("http://media.example/content")
+        assert "PUBLIC_CONTENT" in page.content()
+        assert page.evaluate(
+            "fetch('/public-redirect').then(() => 'loaded', () => 'blocked')"
+        ) == "blocked"
+        with pytest.raises(Error, match="ERR_BLOCKED_BY_CLIENT"):
+            page.goto("http://media.example/private-redirect")
+        assert "/canary" not in [item[0] for item in received]
 
+    def test_redirect_preserves_origin_and_cookie_scope(self, page, http_server):
+        from app.services.ingestion.public_browser import goto_public_page
 
-def test_background_browser_rejects_cross_origin_resource_redirect(http_server):
-    playwright = pytest.importorskip("playwright.sync_api")
-    from app.services.ingestion.public_browser import protect_browser_context
-
-    with playwright.sync_playwright() as session:
-        if not Path(session.chromium.executable_path).exists():
-            pytest.skip("Playwright Chromium is not installed")
-        browser = session.chromium.launch(headless=True)
-        try:
-            context = protect_browser_context(browser.new_context(service_workers="block"))
-            page = context.new_page()
-            page.goto("http://media.example/content")
-            assert page.evaluate(
-                "fetch('/public-redirect').then(() => 'loaded', () => 'blocked')"
-            ) == "blocked"
-            context.close()
-        finally:
-            browser.close()
+        received, _, _ = http_server
+        page.context.add_cookies([
+            {"name": "initial", "value": "present", "domain": "media.example", "path": "/"}
+        ])
+        goto_public_page(page, "http://media.example/cookie-redirect")
+        assert page.url == "http://other.example/dir/article"
+        assert page.evaluate("document.baseURI") == page.url
+        assert page.evaluate("location.origin") == "http://other.example"
+        assert page.locator("a").evaluate("link => link.href") == "http://other.example/dir/next"
+        cookies = {item["name"]: item for item in page.context.cookies()}
+        assert "initial" not in cookies
+        assert cookies["session"]["domain"] == "media.example"
+        assert cookies["session"]["httpOnly"] is True
+        assert cookies["session"]["sameSite"] == "Strict"
+        assert cookies["article"]["domain"] == "other.example"
+        assert cookies["article"]["httpOnly"] is True
+        assert [item[0] for item in received] == [
+            "/cookie-redirect", "/cookie-next", "/dir/article"
+        ]
 
 
 def test_browser_api_resources_cannot_bypass_private_check(http_server):

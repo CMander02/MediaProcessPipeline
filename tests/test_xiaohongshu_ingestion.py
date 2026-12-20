@@ -1,33 +1,29 @@
 import json
-import sys
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.core import database, pipeline as pipeline_core, queue as queue_module, settings as settings_module  # noqa: E402
-from app.core.source_resolver import resolve_source_flow  # noqa: E402
-from app.core.settings import RuntimeSettings  # noqa: E402
-from app.models import MediaMetadata, MediaType, Task, TaskStatus, TaskType  # noqa: E402
-from app.core.pipeline import (  # noqa: E402
+from app.core import database, pipeline as pipeline_core, queue as queue_module, settings as settings_module
+from app.core.source_resolver import resolve_source_flow
+from app.core.settings import RuntimeSettings
+from app.models import MediaMetadata, MediaType, Task, TaskStatus, TaskType
+from app.core.pipeline import (
     _clean_source_path,
     _detect_source_type,
     _fallback_note_mindmap,
     _fallback_note_summary,
 )
-from app.services.ingestion.platform.xiaohongshu import api as xhs_api  # noqa: E402
-from app.services.ingestion.platform.xiaohongshu.api import (  # noqa: E402
+from app.services.ingestion.platform.xiaohongshu import api as xhs_api
+from app.services.ingestion.platform.xiaohongshu.api import (
     _extract_initial_state,
     _extract_note,
     _extract_video_url,
     extract_post_info,
     is_xiaohongshu_url,
 )
-from app.services.ingestion import ytdlp  # noqa: E402
-from app.services.ingestion.ytdlp import YtdlpService  # noqa: E402
+from app.services.ingestion import ytdlp
+from app.services.ingestion.ytdlp import YtdlpService
 
 
 def test_xiaohongshu_url_detection_and_post_info():

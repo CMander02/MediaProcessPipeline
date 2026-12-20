@@ -1,17 +1,11 @@
-import sys
-from pathlib import Path
-
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend"))
-
-from app.models import MediaType  # noqa: E402
-from app.services.ingestion.platform.xiaoyuzhou.api import (  # noqa: E402
+from app.models import MediaType
+from app.services.ingestion.platform.xiaoyuzhou.api import (
     _extract_chapters,
     _extract_json_ld,
     _extract_next_episode,
     is_xiaoyuzhou_url,
 )
-from app.services.ingestion.ytdlp import YtdlpService  # noqa: E402
+from app.services.ingestion.ytdlp import YtdlpService
 
 
 def test_xiaoyuzhou_url_detection():

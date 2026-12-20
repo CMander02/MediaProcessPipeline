@@ -1,12 +1,8 @@
 import json
 import re
-import sys
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 from app.services.analysis.llm import LLMService
 from app.services.analysis.long_text import byte_size, generate_bounded, split_overlapping
@@ -212,7 +208,6 @@ async def test_short_summary_stays_single_pass(local_service, monkeypatch):
     monkeypatch.setattr(local_service, "_call", call)
     assert (await local_service.summarize("短内容"))["tldr"] == "短摘要"
     assert len(calls) == 1
-
 
 
 @pytest.mark.asyncio

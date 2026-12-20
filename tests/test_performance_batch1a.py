@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 from pathlib import Path
 from uuid import uuid4
 
@@ -13,7 +12,7 @@ from app.core.archive_index import (
     query_library,
     register_title_collation,
 )
-from app.models.task import Task, TaskStatus, TaskType
+from app.models.task import Task, TaskType
 
 
 def test_database_root_caches_and_tracks_runtime_changes(tmp_path, monkeypatch):
@@ -43,7 +42,7 @@ def test_database_root_caches_and_tracks_runtime_changes(tmp_path, monkeypatch):
 
     first = database._database_root()
     second = database._database_root()
-    assert first == dir_a.resolve() if False else first == real_resolve(dir_a)
+    assert first == real_resolve(dir_a)
     assert second == first
     assert calls == 1
 
