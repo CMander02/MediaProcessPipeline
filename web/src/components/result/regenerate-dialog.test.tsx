@@ -24,3 +24,11 @@ it("warns before clearing later steps and never carries focus into a speaker rer
   fireEvent.click(screen.getByRole("button", { name: "清除并重新处理" }))
   expect(onConfirm).toHaveBeenCalledWith({ from_step: "speaker_review", workflow: { speaker_review: true } })
 })
+
+it.each(["mindmap", "detail"] as const)("requests only the missing %s", (stage) => {
+  const onConfirm = vi.fn()
+  render(<RegenerateDialog stage={stage} onStageChange={vi.fn()} onConfirm={onConfirm} pending={false} disabled={false} hasSummary singleOutput />)
+  expect(screen.queryByText(/立即清除/)).toBeNull()
+  fireEvent.click(screen.getByRole("button", { name: stage === "mindmap" ? "生成思维导图" : "生成详情" }))
+  expect(onConfirm).toHaveBeenCalledWith({ from_step: stage })
+})

@@ -31,7 +31,9 @@ SYSTEM_DIRECTORIES = frozenset(
     }
 )
 ACTIVE_STATUSES = frozenset({"pending", "queued", "processing", "paused"})
-CONFIG_FILE = Path(__file__).resolve().parents[3] / "config.json"
+CONFIG_FILE = Path(
+    os.environ.get("MPP_CONFIG_FILE") or Path(__file__).resolve().parents[3] / "config.json"
+)
 LAYOUT_FILE = ".mpp-layout.json"
 MIGRATION_FILE = ".mpp-layout-migration.json"
 

@@ -43,8 +43,8 @@ export function useArchivePage(
   options?: ArchivePageOptions,
 ) {
   const online = useOnline()
-  const prefetchAdjacent = online && Boolean(options?.prefetchAdjacent) && !infiniteView
   const platform = usePlatform()
+  const prefetchAdjacent = online && !platform.isNative && Boolean(options?.prefetchAdjacent) && !infiniteView
   const localOnly = platform.isNative && !online
   const repository = useMemo(() => createArchiveRepository(platform), [platform])
   const [generation, setGeneration] = useState(0)
@@ -110,7 +110,7 @@ export function useArchivePage(
       cachedRef.current = next
       setSnapshot({ key: requestKey, cached: next })
       setError(null)
-      if (!silent && !localOnly) preloadThumbnails(first.archives, first.folders, true)
+      if (!silent && !platform.isNative) preloadThumbnails(first.archives, first.folders, true)
     } catch (reason) {
       if (activeKey.current === requestKey) setError({ key: requestKey, message: String(reason) })
     } finally {

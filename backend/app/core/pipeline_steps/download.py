@@ -406,7 +406,12 @@ async def prepare_download(ctx: PipelineContext) -> bool:
                         subtitle_path=probe_subtitle.get("subtitle_path"),
                     )
                     ctx.metadata = probe_metadata
-                    if ctx.task.options.get("subtitle_text_only") or ctx.rt.media_retention_policy == "text":
+                    if (
+                        ctx.task.options.get("subtitle_text_only")
+                        or ctx.task.options.get(
+                            "retain_media", ctx.rt.media_retention_policy
+                        ) == "text"
+                    ):
                         ctx.metadata.extra["subtitle_text_only"] = True
                         ctx.metadata.file_path = None
                     ctx.source_flow = await _update_flow_from_metadata(

@@ -284,6 +284,8 @@ class ArchiveService:
         # task's declared video/audio category from metadata in that case.
         declared_media_type = str(metadata.get("media_type") or "").casefold()
         declared_subtype = str(metadata.get("content_subtype") or "").casefold()
+        if (metadata.get("extra") or {}).get("subtitle_text_only") and not media_file:
+            metadata.update(media_retention_applied=True, media_removed=True)
         if (
             not metadata.get("media_retention_applied")
             and not has_video

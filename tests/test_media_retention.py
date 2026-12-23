@@ -543,3 +543,36 @@ def test_intermediate_cleanup_protects_playback_audio_and_uploads(library):
     (directory / "transcript.srt").unlink()
     assert not service.cleanup_intermediates(str(directory), dry_run=False)["cleaned"]
     assert playback.exists() and working.exists()
+
+
+@pytest.mark.parametrize("policy", ["audio", "text", "original", "invalid_audio"])
+def test_completed_task_retains_selected_media(library, policy):
+    import shutil
+    import subprocess
+
+    from app.core.media_retention import cleanup_completed_task
+
+    directory, _, sync = library
+    task = completed_separation(directory)
+    (directory / "source.wav").unlink()
+    task.options["retain_media"] = "audio" if policy == "invalid_audio" else policy
+    database.get_task_store().save(task)
+    video = media(directory, "原始 🎬.mp4", "source", playback=True)
+    if policy == "audio":
+        if not shutil.which("ffmpeg"):
+            pytest.skip("requires ffmpeg")
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=size=32x32",
+                        "-f", "lavfi", "-i", "sine=frequency=440", "-t", "0.3", str(video)],
+                       check=True)
+    cleanup_completed_task(task)
+    assert (directory / "summary.md").exists()
+    assert video.exists() == (policy in ("original", "invalid_audio"))
+    audio = list(directory.glob("*.m4a"))
+    assert len(audio) == int(policy == "audio")
+    if audio:
+        metadata = json.loads((directory / "metadata.json").read_text(encoding="utf-8"))
+        assert metadata["file_path"] == str(audio[0])
+        assert metadata["media_retention_policy"] == "audio"
+        assert audio[0].stat().st_size > 0
+        item = sync.list_page()["archives"][0]
+        assert item["has_audio"] and not item["has_video"]

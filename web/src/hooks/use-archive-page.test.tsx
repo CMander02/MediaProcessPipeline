@@ -2,6 +2,7 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { useArchivePage } from "@/hooks/use-archive-page"
+import { preloadThumbnails } from "@/hooks/use-archives"
 import type { ArchiveItem, ArchivePage, ArchiveQuery } from "@/repositories/archive-types"
 
 const mocks = vi.hoisted(() => ({ listPage: vi.fn(), triggerSync: vi.fn(), server: "", online: true,
@@ -127,6 +128,15 @@ describe("archive pagination requests", () => {
     act(() => hook.result.current.removeArchive())
     await waitFor(() => expect(hook.result.current.page).toBe(1))
     expect(hook.result.current.total).toBe(28)
+  })
+
+  it("leaves adjacent pages and images to the native viewport while syncing", async () => {
+    mocks.platform = { kind: "android", isNative: true }
+    mocks.listPage.mockResolvedValue(result())
+    const hook = renderHook(() => useArchivePage(query, undefined, { prefetchAdjacent: true }))
+    await waitFor(() => expect(hook.result.current.archives[0]?.title).toBe("Page 1"))
+    expect(preloadThumbnails).not.toHaveBeenCalled()
+    expect(mocks.listPage).toHaveBeenCalledTimes(1)
   })
 
   it("prefetches adjacent pages when prefetchAdjacent is enabled", async () => {

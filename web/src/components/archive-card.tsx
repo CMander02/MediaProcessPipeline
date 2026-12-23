@@ -244,7 +244,7 @@ export function ArchiveCard({
                   draggable={false}
                   src={thumbnailUrl}
                   alt=""
-                  loading="eager"
+                  loading={document.documentElement.dataset.platform === "android" ? "lazy" : "eager"}
                   decoding="async"
                   onError={() => setImgError(true)}
                   className={thumbnailClassName}

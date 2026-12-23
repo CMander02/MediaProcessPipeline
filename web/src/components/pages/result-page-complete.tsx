@@ -350,9 +350,9 @@ export function ResultPageComplete({ archivePath, taskId: taskIdProp, startAt, e
           </DropdownMenuItem>
         )}
         {view.canRerunTranscript && (
-          <DropdownMenuItem disabled={view.rerunBlocked} onClick={() => view.setRerunStage("summary")}>
+          <DropdownMenuItem disabled={view.rerunBlocked} onClick={() => view.setRerunStage(view.suggestedOutput)}>
             <HugeiconsIcon icon={AiMagicIcon} className="size-4" />
-            选择重新处理的步骤…
+            补生成或重新处理…
           </DropdownMenuItem>
         )}
         {resumeAction && !(taskStatus === "completed" && view.canRerunTranscript) && (
@@ -592,14 +592,14 @@ export function ResultPageComplete({ archivePath, taskId: taskIdProp, startAt, e
         </div>
       )}
 
-      {view.summaryRewriteError && !isProcessing && view.activeTab === "summary" && (
+      {view.summaryRewriteError && !isProcessing && (
         <div role="alert" className="flex shrink-0 items-center gap-3 border-b border-destructive/20 bg-destructive/5 px-4 py-2 text-sm">
           <div className="min-w-0 flex-1">
-            <p className="font-medium">摘要未更新，原归档已保留</p>
+            <p className="font-medium">{({ summary: "摘要", mindmap: "思维导图", detail: "详情" })[view.rewriteStage]}未更新，原归档已保留</p>
             <p className="max-h-20 overflow-y-auto break-words text-xs text-destructive">{view.summaryRewriteError}</p>
           </div>
           {view.canRerunTranscript && (
-            <Button size="sm" variant="outline" disabled={view.rerunBlocked} onClick={() => view.setRerunStage("summary")}>
+            <Button size="sm" variant="outline" disabled={view.rerunBlocked} onClick={() => view.setRerunStage(view.rewriteStage)}>
               重试
             </Button>
           )}
@@ -735,6 +735,10 @@ export function ResultPageComplete({ archivePath, taskId: taskIdProp, startAt, e
           pending={view.regenerating}
           disabled={view.rerunBlocked}
           hasSummary={Boolean(summary)}
+          singleOutput={capabilities.single_output_rerun}
+          outputsOnly={!view.canRerun}
+          hasMindmap={Boolean(mindmap)}
+          hasDetail={Boolean(view.detail)}
         />
       )}
       <RerunConfirmDialog

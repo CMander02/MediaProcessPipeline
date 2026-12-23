@@ -15,6 +15,8 @@ from app.core.database import get_task_store
 from app.core.events import TaskEvent, get_event_bus
 from app.core.logging_setup import log_event
 from app.core.settings import get_runtime_settings
+from app.core.workflow import SINGLE_OUTPUTS
+from app.core.workspace_lifecycle import run_in_thread
 from app.models import Task, TaskStatus, TaskType
 
 logger = logging.getLogger(__name__)
@@ -163,10 +165,10 @@ async def run_pipeline(
             or "asr"
         )
         context.has_subtitle = context.subtitle_source == "platform"
-        if scoped_rerun == "summary":
-            from app.core.pipeline_steps.summary import rewrite_summary
+        if scoped_rerun in SINGLE_OUTPUTS:
+            from app.core.pipeline_steps.summary import rewrite_output
 
-            await rewrite_summary(context)
+            await rewrite_output(context)
             return
         context.restore_audio_paths()
         context.source_context = await _prepare_source_context(
@@ -216,7 +218,8 @@ async def process_task(
 
     # Re-read from DB to get latest completed_steps
     task = store.get(task_id)
-    summary_only = (task.result or {}).get("_checkpoint_rerun_from") == "summary"
+    output = (task.result or {}).get("_checkpoint_rerun_from")
+    single_output = output in SINGLE_OUTPUTS
     speaker_only = task.options.get("speaker_repair", {}).get("status") in {"queued", "running"}
     started_at = time.perf_counter()
     log_event(
@@ -286,8 +289,8 @@ async def process_task(
                 "needs_review": f"人物复核完成，{review.get('candidates', 0)} 条建议待核对",
             }.get(review.get("status"), "人物复核完成")
             completion = {"current_step": "archive", "message": message}
-        elif summary_only:
-            completion = {"current_step": "archive", "message": "摘要已更新"}
+        elif single_output:
+            completion = {"current_step": "archive", "message": f"{SINGLE_OUTPUTS[output]}已更新"}
 
         store.update_status(
             task_id,
@@ -304,8 +307,8 @@ async def process_task(
         )
         from app.core.media_retention import cleanup_completed_task
 
-        if not (summary_only or speaker_only):
-            cleanup_completed_task(task)
+        if not (single_output or speaker_only):
+            await run_in_thread(cleanup_completed_task, task)
         await bus.publish(
             TaskEvent(
                 task_id,
@@ -377,7 +380,7 @@ async def process_task(
         task.error = str(e)
 
         current = store.get(task_id) or task
-        if summary_only and (current.result or {}).get("_summary_origin"):
+        if single_output and (current.result or {}).get("_summary_origin"):
             from app.core.pipeline_steps.summary import restore_finished_archive
 
             await restore_finished_archive(current, error=str(e) or type(e).__name__)

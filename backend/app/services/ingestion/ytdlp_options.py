@@ -57,7 +57,8 @@ def raise_youtube_access_error(error: BaseException, url: str) -> None:
     if _is_youtube_url(url) and "confirm you're not a bot" in text:
         raise YoutubeAccessError(
             "YouTube 要求人机验证，下载已停止。请在 YouTube 页面处理登录或验证，"
-            "或上传你已有且有权使用的视频文件。服务器不会自动获得浏览器中的验证状态。"
+            "再选择该电脑作为执行设备，或上传有权使用的字幕、音视频文件。"
+            "服务器不会自动获得浏览器中的验证状态，重复上传相同的 Cookie 无法完成验证。"
         ) from error
 
 

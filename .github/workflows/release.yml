@@ -105,6 +105,34 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  container:
+    needs: version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build and smoke test server image
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+          docker build -t "$image:$VERSION" .
+          MPP_IMAGE="$image:$VERSION" bash scripts/check-container.sh
+      - name: Publish stable Release to GHCR
+        if: github.event_name == 'release' && !github.event.release.prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$VERSION"
+          docker tag "$IMAGE:$VERSION" "$IMAGE:latest"
+          docker push "$IMAGE:latest"
+
   server:
     needs: version
     runs-on: ubuntu-latest
@@ -125,6 +153,7 @@ jobs:
         run: |
           bundle="MPP-server-bundle-$RELEASE_VERSION"
           mkdir -p "$RUNNER_TEMP/$bundle/web" release-output
+          cp compose.yaml release-output/MPP-compose.yaml
           git archive HEAD backend scripts deploy pyproject.toml .python-version |
             tar -xf - -C "$RUNNER_TEMP/$bundle"
           if [[ -f uv.lock ]]; then

@@ -1,6 +1,12 @@
 """Optional media stages. Transcript acquisition and saving are always required."""
 
-from pydantic import BaseModel, ConfigDict, StrictBool
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, StrictBool, TypeAdapter
+
+
+_RETENTION = TypeAdapter(Literal["original", "audio", "text"])
+SINGLE_OUTPUTS = {"summary": "摘要", "mindmap": "思维导图", "detail": "详情"}
 
 
 class WorkflowConfig(BaseModel):
@@ -22,6 +28,8 @@ class WorkflowConfig(BaseModel):
 
 def snapshot_workflow(options: dict, settings) -> dict:
     """Merge task overrides once; unconfigured old clients retain subtitle-first behavior."""
+    if "retain_media" in options:
+        _RETENTION.validate_python(options["retain_media"])
     defaults = getattr(settings, "pipeline_workflow", None)
     override = options.get("workflow")
     text_only = getattr(settings, "subtitle_text_only", False)

@@ -46,8 +46,8 @@ export function MobileMediaOverview({ view, actions }: { view: ReturnType<typeof
       <div className="flex min-h-11 items-center justify-between gap-2 pl-4 pr-2">
         <h2 id="mobile-summary-title" className="text-sm font-medium">内容摘要</h2>
         {view.canRerunTranscript && <Button type="button" size="sm" variant="ghost" className="min-h-11 px-2 text-primary"
-          disabled={view.rerunBlocked} onClick={() => view.setRerunStage("summary")}>
-          {summary ? "重写摘要" : "生成摘要"}
+          disabled={view.rerunBlocked} onClick={() => view.setRerunStage(view.suggestedOutput ?? "summary")}>
+          {view.suggestedOutput === "mindmap" ? "补生成思维导图" : view.suggestedOutput === "detail" ? "补生成详情" : summary ? "重写摘要" : "生成摘要"}
         </Button>}
       </div>
       {summary && view.derivedContentStale && !view.summaryRefreshed && <p className="px-4 text-xs text-muted-foreground">人物已修改，请核对摘要中的姓名。</p>}

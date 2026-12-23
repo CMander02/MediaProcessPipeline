@@ -1,0 +1,11 @@
+**
+!pyproject.toml
+!backend/app/**/*.py
+!web/package.json
+!web/package-lock.json
+!web/tsconfig*.json
+!web/vite.config.ts
+!web/release.config.json
+!web/index.html
+!web/src/**
+!web/public/**

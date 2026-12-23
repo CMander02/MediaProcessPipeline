@@ -353,7 +353,7 @@ def _rewrite_ingest_paths_after_task_dir_move(
         info["thumbnail"] = _rewrite_path_after_dir_move(info.get("thumbnail"), old_dir, new_dir)
 
 
-async def _write_mindmap_files(task: Task, task_dir: Path, mindmap: str) -> None:
+def render_mindmap_files(mindmap: str) -> dict[str, str]:
     """Persist frontend tree JSON plus clean Markdown export for the mindmap."""
     from app.services.analysis.llm import (
         mindmap_markdown_to_timed_tree,
@@ -361,15 +361,16 @@ async def _write_mindmap_files(task: Task, task_dir: Path, mindmap: str) -> None
     )
 
     export_markdown = mindmap_markdown_without_timestamps(mindmap) or mindmap
-    await _write_text_artifact(task, task_dir, "mindmap.md", export_markdown)
-
     tree = mindmap_markdown_to_timed_tree(mindmap)
-    await _write_text_artifact(
-        task,
-        task_dir,
-        "mindmap.json",
-        json.dumps(tree, indent=2, ensure_ascii=False),
-    )
+    return {
+        "mindmap.md": export_markdown,
+        "mindmap.json": json.dumps(tree, indent=2, ensure_ascii=False),
+    }
+
+
+async def _write_mindmap_files(task: Task, task_dir: Path, mindmap: str) -> None:
+    for name, content in render_mindmap_files(mindmap).items():
+        await _write_text_artifact(task, task_dir, name, content)
 
 
 async def _write_detail_file(task: Task, task_dir: Path, detail: str) -> None:

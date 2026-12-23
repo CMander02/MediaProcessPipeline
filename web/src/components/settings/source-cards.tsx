@@ -226,6 +226,13 @@ function YoutubeCheck({ disabled, result, setResult }: YoutubeCheckProps & { dis
             <dt>视频信息</dt><dd>{YOUTUBE_STATUS[result.video]}</dd>
             <dt>字幕下载</dt><dd>{YOUTUBE_STATUS[result.captions]}{result.language && ` · ${result.language}${result.translated ? "（自动翻译）" : ""}`}</dd>
           </dl>
+          {(result.video === "verification" || result.captions === "verification") && (
+            <div className="space-y-1 rounded-md bg-muted p-3 text-xs leading-5">
+              <p>{result.login === "recognized" ? "已读到登录信息，但 YouTube 仍要求人机验证。重复上传同一份 Cookie 无法完成验证。" : "YouTube 要求在浏览器中完成验证。"}</p>
+              <p>请在可正常播放的电脑上打开 <a className="underline" href="https://www.youtube.com/" target="_blank" rel="noreferrer">YouTube</a>，手动完成验证。回到该电脑的 MPP 再检测一次。</p>
+              {result.remote && <p>服务器不会继承电脑的验证状态。新建任务时可选择已连接的电脑作为执行设备，或上传有权使用的字幕或媒体文件。</p>}
+            </div>
+          )}
           {(result.captions === "rate_limited" || result.video === "rate_limited") &&
             <p className="text-xs leading-5">请稍后再试。可直接上传已有的 SRT 或 VTT 字幕。若只有字幕受限，任务会尝试下载媒体并转写。</p>}
           {(result.login === "missing" || result.login === "unreadable") &&

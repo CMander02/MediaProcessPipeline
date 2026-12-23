@@ -89,3 +89,15 @@ MPP 为 audio-separator 的 WAV 合并接口使用流式写入。
 每次最多读取 65,536 帧，不再把所有人声片段反复拼接在内存中。
 合并先写临时文件，成功后再替换目标文件。失败时保留原目标文件。
 分离成功后记录人声文件名，恢复转写时优先使用同一个人声文件。
+
+## 给已有字幕的归档补生成内容
+
+打开结果页，在「补生成或重新处理」里选摘要、思维导图或详情。一次只生成所选内容。优先使用润色字幕，也可使用原始字幕或已保存的平台字幕。不需要原视频。模型失败、取消或生成期间文件被编辑时，保留已有结果。重新分析、润色和人物复核会重做后续步骤，操作前请看清提示。
+
+```bash
+mpp task rerun <任务ID> --from mindmap --wait
+mpp task rerun <任务ID> --from detail --wait
+mpp task rerun <任务ID> --from summary --focus "结论和依据" --wait
+```
+
+HTTP 使用 `POST /api/tasks/{id}/checkpoint-rerun`，请求体示例为 `{"from_step":"mindmap"}`。单项生成不接受 `workflow` 覆盖。原任务完成状态可在失败时恢复，请同时检查返回任务的 `result.mindmap_rewrite`、`result.detail_rewrite` 或 `result.summary_rewrite`。

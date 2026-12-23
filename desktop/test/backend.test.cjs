@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { once } = require('node:events');
+const { setTimeout: delay } = require('node:timers/promises');
 const http = require('node:http');
 const path = require('node:path');
 const { BackendController, inspectServer } = require('../backend.cjs');
@@ -78,7 +79,14 @@ test('stops an owned process tree when graceful shutdown stalls', async (t) => {
   await controller.stop();
   assert.equal(controller.owned, false);
   assert.equal((await inspectServer(controller.url)).state, 'offline');
-  assert.throws(() => process.kill(descendant, 0), { code: 'ESRCH' });
+  // The parent exit event can arrive just before the OS reaps its killed child.
+  const deadline = Date.now() + 1000;
+  for (;;) {
+    try { process.kill(descendant, 0); }
+    catch (error) { assert.equal(error.code, 'ESRCH'); break; }
+    assert.ok(Date.now() < deadline, 'The owned descendant is still present after shutdown');
+    await delay(20);
+  }
 });
 
 test('cancel during startup leaves no daemon', async (t) => {

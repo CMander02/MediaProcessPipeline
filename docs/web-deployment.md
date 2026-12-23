@@ -2,6 +2,52 @@
 
 MPP 使用同一份 React/Vite 前端服务本机 PC、服务器浏览器和手机 PWA。FastAPI 在 `18000` 端口同时提供网页、API 与 SSE。
 
+## Docker Compose 部署
+
+适用于用云端模型或桌面执行节点的小型 Linux 服务器。镜像包含网页、Python 3.11、从 `pyproject.toml` 安装的基础依赖、FFmpeg、Node.js 和 Defuddle，不打包本地配置、Cookie、模型和资料库。解析文章时直接调用镜像内的 Defuddle。浏览器自动化和本地 GPU 推理所需的浏览器、驱动及可选模型不包含在内。
+
+使用已发布的镜像时，从同一稳定版的 Release 下载 `MPP-compose.yaml`，在新目录中将它命名为 `compose.yaml`。从源码构建时，在仓库根目录操作。用非 root 用户初始化，只在新目录执行一次。服务使用 `/state/config.json`，宿主机整个 `mpp-state/` 目录持久化，配置可以原子保存。API 令牌会自动生成，请在本机私下查看并保管。
+
+```bash
+umask 077
+mkdir -p mpp-state/data
+python3 - <<'PY'
+import json, secrets
+with open("mpp-state/config.json", "x") as f:
+    json.dump(dict(api_token=secrets.token_urlsafe(32), data_root="/state/data",
+                   max_download_concurrency=1, pipeline_overlap=False, ytdlp_auto_update=False,
+                   pipeline_workflow=dict(separate=False, diarize=False)), f, indent=2)
+PY
+export MPP_UID=$(id -u) MPP_GID=$(id -g)
+# 使用稳定版镜像。首次发布前，在源码目录改用 docker compose up -d --build --wait
+docker compose pull
+docker compose up -d --no-build --wait
+curl -fsS http://localhost:18000/health
+docker compose stats --no-stream
+```
+
+默认只将容器端口映射到宿主机回环地址。外部访问请用下文的 HTTPS 反向代理。UID 和 GID 默认 1000。若有不同，在部署环境持久设置 `MPP_UID` 和 `MPP_GID`。在网页设置中绑定云端转写和语言模型，或配置桌面执行节点并选择离线时等待。默认限制 1.5 核和 896 MiB，可用 `MPP_MEMORY` 修改上限。限制只约束运行容器，构建需要额外资源。建议在 CI 构建镜像，小内存服务器直接拉取已发布的版本。
+
+### 镜像更新和回退
+
+稳定版 Release 工作流通过启动检查后，发布 `ghcr.io/cmander02/mediaprocesspipeline:<版本号>` 和 `latest`（Linux amd64）。手动运行工作流只验证镜像。首次发布前可从源码构建。私有包需要先对 GHCR 登录并有读取权限。只拉镜像时，服务器上只需 `compose.yaml` 和持久目录。
+
+```bash
+# 先拉取镜像。等任务完成后停服，备份整个 mpp-state，再升级
+docker compose pull
+docker compose stop
+tar -czf "mpp-state-$(date +%Y%m%d-%H%M%S).tgz" mpp-state
+docker compose up -d --no-build --wait
+docker compose exec mpp cat /sys/fs/cgroup/memory.peak
+docker compose exec mpp cat /sys/fs/cgroup/memory.events
+```
+
+回退时将 `MPP_IMAGE` 设为上次运行的完整镜像地址和版本标签，重新拉取并启动。若数据库布局已改变，先停服务并使用对应备份。迁移旧服务器时保留原资料库内的绝对路径，或使用应用的导入功能。不要让两个实例同时写同一个 SQLite 资料库。切换入口前用临时副本检查归档数量、登录、字幕、封面、SSE 和代表性转写任务。记录运行峰值和 OOM 计数。
+
+### YouTube 登录检测
+
+在「设置 → YouTube」检测实际执行设备。已识别登录信息仍出现人机验证时，在能正常播放的电脑上手动完成验证并重新检测。服务器不会继承该电脑的验证状态。可在新建处理时选择已连接的电脑，或直接提交有权使用的字幕和媒体。网络不可达时先检查执行设备的连通性。不要把 Cookie 写进镜像、Compose 文件或构建日志。
+
 ## 环境准备
 
 - Python 3.11～3.12

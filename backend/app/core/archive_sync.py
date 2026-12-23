@@ -284,19 +284,25 @@ class ArchiveSyncService:
         return int(row["current_revision"]) if row else 0
 
     @uses_workspace
-    def changes(self, cursor: int, limit: int) -> dict[str, Any]:
+    def changes(
+        self, cursor: int, limit: int, compact: bool = False, recent: int = 0,
+    ) -> dict[str, Any]:
         from app.core.library import revision
         self.flush_changes()
         conn = _get_conn()
-        rows = conn.execute(
-            """
+        # A device needs only the current state of each changed archive, including tombstones.
+        query = """
             SELECT revision, archive_id, operation, snapshot, changed_at
-            FROM archive_sync_changes
-            WHERE revision > ?
-            ORDER BY revision ASC
-            LIMIT ?
-            """,
-            (cursor, limit + 1),
+            FROM archive_sync_changes WHERE revision > ?
+        """
+        if compact:
+            query += """ AND EXISTS (
+                SELECT 1 FROM archive_sync_index i
+                WHERE i.archive_id = archive_sync_changes.archive_id
+                  AND i.revision = archive_sync_changes.revision
+            )"""
+        rows = conn.execute(
+            query + " ORDER BY revision ASC LIMIT ?", (cursor, limit + 1)
         ).fetchall()
         has_more = len(rows) > limit
         page = rows[:limit]
@@ -313,7 +319,17 @@ class ArchiveSyncService:
                 change["archive"] = self.decode_snapshot(json.loads(row["snapshot"]), root)
             changes.append(change)
         next_cursor = int(page[-1]["revision"]) if page else cursor
+        # These snapshots have no effect on the ordered cursor. The client can retry
+        # an interrupted text preview without losing the full file sync.
+        previews = []
+        if recent:
+            for row in conn.execute(
+                """SELECT snapshot FROM archive_sync_index WHERE deleted=0 AND revision > ?
+                   ORDER BY created_at DESC, revision DESC LIMIT ?""", (cursor, recent),
+            ):
+                previews.append(self.decode_snapshot(json.loads(row["snapshot"]), root))
         return {
+            **({"recent": previews} if recent else {}),
             "workspace_id": str(Path(get_runtime_settings().data_root).resolve()),
             "changes": changes,
             "next_cursor": next_cursor,

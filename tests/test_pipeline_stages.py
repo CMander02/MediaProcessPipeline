@@ -955,7 +955,7 @@ async def test_youtube_access_challenge_does_not_retry_with_full_download(runtim
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("text_only", [True, False])
+@pytest.mark.parametrize("text_only", [True, False, "task"])
 async def test_download_worker_preserves_valid_captions_without_media(runtime, monkeypatch, text_only):
     from app.models import MediaMetadata
     from app.services import ingestion
@@ -975,7 +975,9 @@ async def test_download_worker_preserves_valid_captions_without_media(runtime, m
     fetch_media = AsyncMock(side_effect=RuntimeError("media unavailable"))
     monkeypatch.setattr(ingestion, "download_media", fetch_media)
     task = create_task("https://www.youtube.com/watch?v=abcdefghijk")
-    task.options.update(subtitle_text_only=text_only, workflow={"speaker_review": False})
+    task.options.update(subtitle_text_only=text_only is True, workflow={"speaker_review": False})
+    if text_only == "task":
+        task.options["retain_media"] = "text"
     database.get_task_store().save(task)
     await pipeline.run_pipeline(task, _download_worker_call=True)
     runtime.queue.advance_to_gpu.assert_awaited_once()

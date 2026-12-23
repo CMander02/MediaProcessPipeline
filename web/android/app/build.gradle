@@ -90,3 +90,22 @@ try {
 } catch(Exception e) {
     logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
 }
+
+// Android Studio Run/Debug can bundle a stale web/dist unless we refresh the WebView assets.
+// npm run android:sync still owns native plugin updates when dependencies change.
+def webDir = rootProject.projectDir.parentFile
+def refreshWebAssets = tasks.register("refreshWebAssets", Exec) {
+    group = "mpp"
+    description = "Build the shared UI and copy it to the debug WebView"
+    workingDir webDir
+    inputs.files(fileTree(webDir) {
+        include "src/**", "public/**", "index.html", "*.config.ts", "tsconfig*.json",
+                "package.json", "package-lock.json", "release.config.json"
+    })
+    outputs.dir(file("src/main/assets/public"))
+    def npm = System.getProperty("os.name").startsWith("Windows") ? ["cmd.exe", "/d", "/c", "npm.cmd"] : ["npm"]
+    commandLine(npm + ["run", "android:assets"])
+}
+if (providers.gradleProperty("android.injected.invoked.from.ide").orNull == "true") {
+    tasks.matching { it.name == "preDebugBuild" }.configureEach { dependsOn(refreshWebAssets) }
+}

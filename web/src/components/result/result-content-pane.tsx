@@ -68,12 +68,12 @@ function ContentActions({ view }: { view: ReturnType<typeof useResultViewer> }) 
         variant="ghost"
         size="sm"
         disabled={view.rerunBlocked}
-        onClick={() => view.setRerunStage("summary")}
+        onClick={() => view.setRerunStage(view.suggestedOutput ?? "summary")}
         className="h-7 shrink-0 gap-1 px-2 text-xs text-primary"
-        title={view.rerunBlocked ? "请先保存或取消编辑" : "只更新摘要，保留现有字幕和导图"}
+        title={view.rerunBlocked ? "请先保存或取消编辑" : "选择需要补生成或重新处理的内容"}
       >
         <HugeiconsIcon icon={AiMagicIcon} className="size-3.5" />
-        <span>{view.summary ? "重写摘要" : "生成摘要"}</span>
+        <span>{view.suggestedOutput === "mindmap" ? "补生成思维导图" : view.suggestedOutput === "detail" ? "补生成详情" : view.summary ? "重写摘要" : "生成摘要"}</span>
       </Button>
     )}
     {tabContent?.content && (!mobileMedia || !hasExportableContent) && (

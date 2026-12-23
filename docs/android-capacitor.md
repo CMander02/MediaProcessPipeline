@@ -1,6 +1,6 @@
 # Capacitor Android 构建与调试
 
-MPP 0.5.0 使用 `web/src/` 作为 PC、服务器和 Android 的唯一 UI 源码。`web/android/` 承载 Android 启动、Keystore、安全分享、文本下载、离线资料库、系统返回键和构建配置。
+MPP 使用 `web/src/` 作为 PC、服务器和 Android 的唯一 UI 源码。`web/android/` 承载 Android 启动、Keystore、安全分享、文本下载、离线资料库、系统返回键和构建配置。
 
 ## 环境
 
@@ -35,6 +35,26 @@ npm run android:open   # 使用 Android Studio 打开工程
 
 Debug APK 位于 `web/android/app/build/outputs/apk/debug/app-debug.apk`，Release APK/AAB 位于 `web/android/app/build/outputs/apk/release/` 和 `web/android/app/build/outputs/bundle/release/`。`versionName` 直接读取仓库根目录 `pyproject.toml`。
 
+## 在 Android Studio 开发
+
+1. 在 `web/` 下运行 `npm ci` 和 `npm run android:sync`，再运行 `npm run android:open`。用 Android Studio 打开 `web/android`，Gradle JDK 选内置 JBR 21。
+2. 在 Device Manager 创建 API 36 模拟器，或连接允许 USB 调试的手机。在应用的 Run 配置下选 Debug。IDE 启动调试构建时，Gradle 的 `refreshWebAssets` 任务会在网页源码改变后重建并复制资源。更新 Capacitor 插件后需重新执行 `npm run android:sync`。
+3. 在 Android Studio 的 Gradle 面板运行 `:app:testDebugUnitTest`、`:app:lintDebug`。可单独运行 `OfflineWorkspaceTest`。其中的慢封面测试会阻塞图片请求，检查正文能否提前阅读，并确认完整同步前游标保持不变。
+4. 用下节的端口转发连接本机服务。首次同步时打开列表第一条记录，检查能否在同步完成前阅读。再切飞行模式，重开最近正文，最后联网检查封面。使用 Logcat 查看原生异常，使用 Chrome 的 `chrome://inspect/#devices` 查看 WebView 的 Network 和 Performance。
+
+## 在小内存 Linux 服务器构建
+
+准备 JDK 21、Android SDK、Node.js 和项目依赖。设置 `JAVA_HOME`、`ANDROID_HOME` 和单独的 `GRADLE_USER_HOME`。可以在该 Gradle 目录的 `gradle.properties` 中限制单次构建资源。
+
+```properties
+org.gradle.jvmargs=-Xmx768m -XX:MaxMetaspaceSize=384m -XX:ActiveProcessorCount=2 -Dfile.encoding=UTF-8
+org.gradle.workers.max=1
+org.gradle.parallel=false
+org.gradle.daemon=false
+```
+
+在仓库根目录用 `python scripts/verify.py --staged --serial` 依次检查已暂存的模块。该模式将 Vitest、pytest 和 Gradle 的并发数设为 1。Vitest 每个用例默认限时 20 秒，整轮检查上限为 60 分钟。默认并行检查仍为 5 分钟。运行 `npm --prefix web run android:debug` 生成 Debug APK。用手机或工作站上的 Android Studio 做触摸、网络和 WebView 联调。不同机器的调试签名可能不同，使用独立测试设备或配置文件，避免覆盖已有数据。
+
 ## 连接本机服务
 
 FastAPI 固定使用 18000 端口。本机服务启动后，为 USB 设备或模拟器建立反向端口：
@@ -59,11 +79,12 @@ Debug 构建允许 localhost 与局域网 HTTP，Release 构建要求 HTTPS。�
 - 原生 SQLite 保存归档索引、revision、文件清单和同步 cursor；正文和图片保存到 App 私有目录。
 - 联网时文件页直接读取服务器目录，包括新建文件夹、排队中、处理失败和已完成的内容；服务器不可达时回退到下载过的离线归档。
 - 前台通过共享 SSE 接收任务和文件夹变更通知，合并 300ms 内的事件后刷新。每 15 秒补查一次；回到前台、网络恢复和 SSE 重连时也刷新。进入后台后暂停定时同步。
-- 首次连接、App 启动、回到前台和目录刷新会执行增量同步；同步并发下载 3 个文件并逐个校验 SHA-256。
+- 列表模式每页加载 16 项，网格模式按屏幕大小分页。联网时直接从服务器打开所选内容，离线时使用本机副本。封面按需加载。
+- 原生同步请求 `compact=true`，每个归档只取最新变更，保留删除记录。首批另取最近 16 项的索引，先保存本机缺少的正文，再按原顺序补齐图片和其他文件。只有完整归档写入后才推进同步游标。旧服务器不返回 `recent` 时沿用原同步顺序。
 - 离线状态可继续使用文件列表、搜索、筛选、摘要、字幕、导图、封面和图文图片；音视频保持在线播放。
 - 设置页提供立即同步、重建本地索引和清空离线资料。
 - 主题支持跟随系统、浅色和深色；状态栏、导航栏与 Web UI 同步。
-- Android 端保留 URL 提交、任务控制、归档阅读和媒体播放，界面隐藏本地路径、目录浏览、上传和归档修改。
+- Android 端保留 URL 提交、任务控制、归档阅读和媒体播放，联网时可用已有字幕补生成摘要、思维导图和详情。界面隐藏本地路径、目录浏览、上传和清空后重跑等操作。
 
 ## 离线资料库隔离
 

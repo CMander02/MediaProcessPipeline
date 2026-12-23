@@ -23,6 +23,7 @@ import { PlatformIcon } from "@/components/platform-icon"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
+import { isDesktopApp } from "@/lib/desktop-bridge"
 import { WorkflowControls } from "@/components/workflow-controls"
 import { DEFAULT_WORKFLOW, subtitleMode, validSpeakerCount, workflowDefaults, workflowForServer, type SubtitleMode, type WorkflowConfig } from "@/lib/workflow"
 
@@ -100,6 +101,8 @@ export function SourceComposer({ mode, onSubmitted, onCancel, onNavigate }: Sour
   const [transcriptOverride, setTranscriptOverride] = useState<SubtitleMode | null>(null)
   const transcriptMode = transcriptOverride ?? defaultMode
   const customized = Boolean(workflowOverride || transcriptOverride)
+  const [mediaOverride, setMediaOverride] = useState<string | null>(null)
+  const media = mediaOverride ?? (isDesktopApp ? "original" : "audio")
   const forceAsr = transcriptMode === "asr"
   const [numSpeakers, setNumSpeakers] = useState("")
   const [hotwords, setHotwords] = useState<string[]>([])
@@ -317,6 +320,7 @@ export function SourceComposer({ mode, onSubmitted, onCancel, onNavigate }: Sour
   const buildOptions = () => {
     const options: Record<string, unknown> = { force_asr: forceAsr, workflow: workflowForServer(workflow, capabilities.workflow_version) }
     if (capabilities.workflow_version !== 1 && (transcriptMode === "text" || transcriptOverride)) options.subtitle_text_only = transcriptMode === "text"
+    if (capabilities.task_media_retention) options.retain_media = media
     if (workflow.diarize && numSpeakers && !invalidCount) options.num_speakers = Number(numSpeakers)
     if (hotwords.length > 0) options.hotwords = hotwords
     return options
@@ -709,6 +713,22 @@ export function SourceComposer({ mode, onSubmitted, onCancel, onNavigate }: Sour
         </div>
       )}
 
+      {capabilities.task_media_retention && <div className="space-y-1 rounded-lg border p-3">
+        <label className="flex items-center justify-between gap-3 text-sm font-medium">
+          处理后保留
+          <select className="h-9 rounded-md border bg-background px-2" disabled={submitting}
+            value={media} onChange={(event) => setMediaOverride(event.target.value)}>
+            <option value="audio">仅音频和图文</option>
+            <option value="text">仅图文，不保留音视频</option>
+            <option value="original">原始媒体和图文</option>
+          </select>
+        </label>
+        <p className="text-xs text-muted-foreground">
+          {transcriptMode === "text" && media !== "text" ? "命中平台字幕时跳过媒体下载。" : ""}
+          {media === "audio" ? "成功后将归档视频转为音频，删除归档中的视频副本。" : media === "text"
+            ? "成功后删除归档中的音视频，仍可用字幕补生成内容。" : "保留下载或上传的媒体，清理临时文件。"}
+        </p>
+      </div>}
       {/* Options sit above the submit button so they are seen before starting */}
       <details className="rounded-lg border p-3" open={workflowError || undefined}>
         <summary className="cursor-pointer text-sm font-medium">

@@ -15,6 +15,7 @@ from app.core.logging_setup import log_event
 from app.core.pipeline_steps.artifacts import _emit_file_ready, write_metadata_json
 from app.core.settings import get_runtime_settings
 from app.core.source_resolver import SourceFlow, flow_from_metadata
+from app.core.workflow import SINGLE_OUTPUTS
 from app.models import MediaMetadata, Task, TaskStatus
 
 if TYPE_CHECKING:
@@ -357,9 +358,11 @@ async def _update_step(
         (s["name"] for s in PIPELINE_STEPS if s["id"] == step),
         str(step),
     )
-    if step == PipelineStep.ANALYZE and (task.result or {}).get("_checkpoint_rerun_from") == "summary":
+    output = (task.result or {}).get("_checkpoint_rerun_from")
+    if step == PipelineStep.ANALYZE and output in SINGLE_OUTPUTS:
         skipped = False
-        task.message = "摘要已更新" if completed else "正在使用现有字幕重写摘要"
+        label = SINGLE_OUTPUTS[output]
+        task.message = f"{label}已更新" if completed else f"正在使用现有字幕生成{label}"
     if completed and step not in task.completed_steps:
         task.completed_steps.append(step)
     if skipped:

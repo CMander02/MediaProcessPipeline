@@ -124,10 +124,12 @@ def _portable_result(result: Any) -> dict[str, Any]:
 async def sync_changes(
     cursor: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=500),
+    compact: bool = False,
+    recent: int = Query(0, ge=0, le=16),
     x_mpp_workspace_id: str | None = Header(default=None),
 ):
     _check_workspace(x_mpp_workspace_id)
-    return await run_in_thread(get_archive_sync_service().changes, cursor, limit)
+    return await run_in_thread(get_archive_sync_service().changes, cursor, limit, compact, recent)
 
 
 def _check_workspace(expected: str | None) -> None:
@@ -343,7 +345,7 @@ async def import_completed_archive(
         if not outcome["already_synced"]:
             from app.core.media_retention import cleanup_completed_task
 
-            cleanup_completed_task(task)
+            await run_in_thread(cleanup_completed_task, task)
         if execution_id:
             from app.core.remote_execution import cleanup_completed_upload
 

@@ -28,7 +28,7 @@ export interface ExecutionNodesResponse {
   nodes: ExecutionNode[]
 }
 
-export type RerunStage = "summary" | "analyze" | "polish" | "speaker_review"
+export type RerunStage = "summary" | "mindmap" | "detail" | "analyze" | "polish" | "speaker_review"
 export interface CheckpointOptions {
   from_step: RerunStage
   summary_focus?: string
@@ -480,6 +480,8 @@ export interface Capabilities {
   authenticated: boolean
   url_submission: boolean
   workflow_version?: number
+  single_output_rerun?: boolean
+  task_media_retention?: boolean
   browser_file_upload: boolean
   browser_folder_upload: boolean
   task_control: boolean

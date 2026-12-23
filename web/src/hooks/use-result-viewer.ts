@@ -99,6 +99,7 @@ export function useResultViewer({ archivePath, taskId: taskIdProp, startAt, embe
   const [speakerQuality, setSpeakerQuality] = useState<SpeakerQuality | null>(null)
   const [derivedContentStale, setDerivedContentStale] = useState(false)
   const [summaryRefreshed, setSummaryRefreshed] = useState(false)
+  const [rewriteStage, setRewriteStage] = useState<"summary" | "mindmap" | "detail">("summary")
   const [summaryRewriteError, setSummaryRewriteError] = useState<string | null>(null)
   const [speakerHints, setSpeakerHints] = useState<SpeakerHints>(EMPTY_SPEAKER_HINTS)
   /** Outcome of the last "补全人物" run, from the task record */
@@ -396,7 +397,10 @@ export function useResultViewer({ archivePath, taskId: taskIdProp, startAt, embe
       } : null)
     setCompletedSteps(task.completed_steps ?? [])
     setTaskError(task.error)
-    const rewrite = asRecord(asRecord(task.result)?.summary_rewrite)
+    const outputs = asRecord(task.result)
+    const stage = outputs?.mindmap_rewrite ? "mindmap" : outputs?.detail_rewrite ? "detail" : "summary"
+    setRewriteStage(stage)
+    const rewrite = asRecord(outputs?.[stage + "_rewrite"])
     setSummaryRewriteError(rewrite?.status === "failed" && typeof rewrite.error === "string" ? rewrite.error : null)
     setTaskFlow(task.flow ?? null)
 
@@ -1154,9 +1158,11 @@ export function useResultViewer({ archivePath, taskId: taskIdProp, startAt, embe
   }, [autoFilling, resolvedTaskId])
 
   const canRerun = Boolean(resolvedTaskId && canEditArchive)
-  const canRerunTranscript = canRerun && capabilities.workflow_version !== 1 && !isNoteContent && Boolean(transcript || subtitles.length)
+  const canGenerate = canRerun || Boolean(online && resolvedTaskId && !readOnlyTask && !isProcessing
+    && !archive?.offline && capabilities.task_control && capabilities.single_output_rerun)
+  const canRerunTranscript = canGenerate && capabilities.workflow_version !== 1 && !isNoteContent && Boolean(transcript || subtitles.length)
   const rerunBlocked = hasUnsavedTranscript || renamingSpeaker || Boolean(mergeInfo) || editingTitle || regenerating
-  const canReviewSpeakers = canRerunTranscript && taskStatus === "completed" && !autoFilling
+  const canReviewSpeakers = canRerun && canRerunTranscript && taskStatus === "completed" && !autoFilling
   const startSpeakerReview = useCallback(async (mode: "all" | "audio", count?: number) => {
     if (!resolvedTaskId || !canReviewSpeakers || rerunBlocked) return
     const generation = viewerGeneration.current
@@ -1177,7 +1183,7 @@ export function useResultViewer({ archivePath, taskId: taskIdProp, startAt, embe
       notifySuccess(`已更新 ${result.updated_cues} 条字幕的说话人`, "时间码和正文保持原样。")
     }
   }, [canReviewSpeakers, rerunBlocked, resolvedTaskId, refreshArchiveDetail, refreshArchives, refreshTaskSnapshot, loadGeneratedContent])
-  const handleRegenerateDerived = useCallback(() => setRerunStage("analyze"), [])
+  const handleRegenerateDerived = useCallback(() => setRerunStage(canRerun ? "analyze" : "summary"), [canRerun])
   const handleRerunStage = useCallback(async (options: CheckpointOptions) => {
     if (!resolvedTaskId || !canRerunTranscript || rerunBlocked) return
     const generation = viewerGeneration.current
@@ -1268,6 +1274,7 @@ export function useResultViewer({ archivePath, taskId: taskIdProp, startAt, embe
     derivedContentStale,
     summaryRefreshed,
     summaryRewriteError,
+    rewriteStage,
     speakerHints,
     speakerAutoFill,
     autoFilling,
@@ -1281,6 +1288,9 @@ export function useResultViewer({ archivePath, taskId: taskIdProp, startAt, embe
     canEditArchive,
     canRerun,
     canRerunTranscript,
+    suggestedOutput: capabilities.single_output_rerun && summary
+      ? !mindmap ? "mindmap" as const : !detail ? "detail" as const : "summary" as const
+      : "summary" as const,
     rerunBlocked,
     rerunStage,
     setRerunStage,

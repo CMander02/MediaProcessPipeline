@@ -100,7 +100,7 @@ export function FolderCard({ folder, onOpen }: { folder: LibraryFolder; onOpen: 
                   draggable={false}
                   src={api.archives.thumbnailUrl(cover.path)}
                   alt=""
-                  loading="eager"
+                  loading={document.documentElement.dataset.platform === "android" ? "lazy" : "eager"}
                   decoding="async"
                   onError={() => setBrokenCovers((current) => new Set([...current, cover.content_key]))}
                   className="size-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"

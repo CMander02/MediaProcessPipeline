@@ -1218,3 +1218,47 @@ def test_cli_summary_wait_reports_edit_outcome_even_when_archive_is_complete(mon
     result = invoke("--json", "task", "rerun", task_id, "--from", "summary", "--wait")
     assert result.exit_code == 1
     assert "summary_rewrite_" + status in result.stdout
+
+
+@pytest.mark.parametrize("stage", ["mindmap", "detail"])
+@pytest.mark.parametrize("failure", [None, "empty", "edited"])
+def test_single_output_keeps_other_results(workspace, monkeypatch, stage, failure):
+    from app.services import analysis
+    from app.core.pipeline_steps import summary as step
+
+    record, directory = make_task(workspace, options={"workflow": {stage: False}})
+    store = database.get_task_store()
+    store.save(record)
+    for name, text in {"transcript.srt": RAW, "summary.md": "手工摘要"}.items():
+        (directory / name).write_text(text, encoding="utf-8")
+    target = directory / f"{stage}.md"
+
+    async def generate(text, **kwargs):
+        assert "survives" in text
+        if failure == "edited":
+            target.write_text("手工修改", encoding="utf-8")
+        return "" if failure == "empty" else "# 主题\n## 要点"
+
+    monkeypatch.setattr(analysis, f"generate_{stage}", generate)
+    monkeypatch.setattr(step, "_schedule_kb_index", lambda *args: None)
+    with api_for(task_routes.router) as api:
+        url = f"/api/tasks/{record.id}/checkpoint-rerun"
+        assert api.post(url, json={"from_step": stage, "workflow": {stage: True}}).status_code == 400
+        res = api.post(url, json={"from_step": stage})
+        assert res.status_code == 200, res.text
+    asyncio.run(pipeline.process_task(record.id))
+    updated = store.get(record.id)
+    assert updated.status == TaskStatus.COMPLETED, updated.error
+    assert (directory / "summary.md").read_text(encoding="utf-8") == "手工摘要"
+    assert (directory / "transcript.srt").read_text(encoding="utf-8") == RAW
+    if failure:
+        assert updated.result[f"{stage}_rewrite"]["status"] == "failed"
+        assert not (directory / "mindmap.json").exists()
+        if failure == "edited":
+            assert target.read_text(encoding="utf-8") == "手工修改"
+        else:
+            assert not target.exists()
+    else:
+        assert "要点" in target.read_text(encoding="utf-8")
+        assert updated.result["archive"]["files"][stage] == str(target)
+        assert (directory / "mindmap.json").exists() == (stage == "mindmap")

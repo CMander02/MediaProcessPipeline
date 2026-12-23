@@ -44,6 +44,8 @@ public class OfflineWorkspaceTest {
     private final AtomicReference<String> workspace = new AtomicReference<>("/资料/A");
     private volatile CountDownLatch changeStarted;
     private volatile CountDownLatch releaseChange;
+    private final CountDownLatch coverStarted = new CountDownLatch(1);
+    private volatile CountDownLatch releaseCover;
     private static final String ID = "8e4969ed-508d-4510-a7de-94dcd9bf70f2";
 
     @Before public void setUp() throws Exception {
@@ -91,7 +93,18 @@ public class OfflineWorkspaceTest {
                         + ",\"archive\":{\"title\":\"" + current + "\",\"path\":\"/archive\"}}]";
                 body = "{\"workspace_id\":\"" + current + "\",\"changes\":" + changes
                     + ",\"next_cursor\":" + revision + ",\"has_more\":false}";
+                if (releaseCover != null && query.contains("recent=16")) {
+                    JSObject snapshot = new JSObject().put("archive_id", ID).put("revision", revision)
+                        .put("title", current).put("path", "/archive");
+                    try {
+                        body = new org.json.JSONObject(body).put("recent", new org.json.JSONArray().put(snapshot)).toString();
+                    } catch (org.json.JSONException error) { throw new IOException(error); }
+                }
             } else if (path.endsWith("summary.md") || path.endsWith("thumbnail.jpg")) {
+                if (path.endsWith("thumbnail.jpg") && releaseCover != null) {
+                    coverStarted.countDown();
+                    try { releaseCover.await(10, TimeUnit.SECONDS); } catch (InterruptedException ignored) { }
+                }
                 body = current;
             } else {
                 JSObject file = new JSObject().put("relative_path", "summary.md").put("sha256", checksum(current))
@@ -108,6 +121,7 @@ public class OfflineWorkspaceTest {
 
     @After public void tearDown() throws Exception {
         if (releaseChange != null) releaseChange.countDown();
+        if (releaseCover != null) releaseCover.countDown();
         server.close();
         httpThreads.shutdownNow();
         plugin.handleOnDestroy();
@@ -165,6 +179,21 @@ public class OfflineWorkspaceTest {
         assertEquals(library, text(library));
     }
 
+    @Test public void recentTextIsReadableWhileCoverWaitsAndCursorStaysBehind() throws Exception {
+        String library = "/资料/A";
+        select(url, library);
+        releaseCover = new CountDownLatch(1);
+        Call pending = call(url, library);
+        plugin.sync(pending);
+        assertTrue(coverStarted.await(5, TimeUnit.SECONDS));
+        assertEquals(library, text(library));
+        Call status = call(url, library);
+        plugin.getStatus(status);
+        assertEquals(0, status.result().getInt("cursor"));
+        releaseCover.countDown();
+        assertEquals(900, pending.result().getInt("cursor"));
+    }
+
     @Test public void rejectsStaleReadsAndDoesNotCommitDelayedSyncAfterSwitch() throws Exception {
         select(url, "/资料/A");
         changeStarted = new CountDownLatch(1);
@@ -205,7 +234,8 @@ public class OfflineWorkspaceTest {
     private JSObject select(String server, String workspace) throws Exception {
         Call call = call(server, workspace);
         plugin.selectWorkspace(call);
-        return call.result();
+        // Opening the first database also loads Robolectric's native SQLite runtime.
+        return call.completed.get(30, TimeUnit.SECONDS);
     }
     private JSObject sync(String server, String workspace) throws Exception {
         Call call = call(server, workspace);

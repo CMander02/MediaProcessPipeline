@@ -55,7 +55,8 @@ if (process.platform === "win32") {
 
 const isWindows = process.platform === "win32"
 if (env.JAVA_HOME) {
-  env.PATH = `${path.join(env.JAVA_HOME, "bin")}${path.delimiter}${env.PATH ?? ""}`
+  const pathKey = Object.keys(env).find((key) => key.toUpperCase() === "PATH") ?? "PATH"
+  env[pathKey] = `${path.join(env.JAVA_HOME, "bin")}${path.delimiter}${env[pathKey] ?? ""}`
 }
 const gradleArgs = env.JAVA_HOME
   ? [

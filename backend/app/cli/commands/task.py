@@ -29,6 +29,8 @@ class RerunStep(str, Enum):
     polish = "polish"
     analyze = "analyze"
     summary = "summary"
+    mindmap = "mindmap"
+    detail = "detail"
 
 
 class DeletableStatus(str, Enum):
@@ -345,7 +347,8 @@ def rerun(
     else:
         result = api_call(lambda: api.checkpoint_rerun_task(task_id))
     rerun_id = task_id
-    if wait and (get_cli_context().output_mode == "json" or from_step == RerunStep.summary):
+    single_output = from_step in (RerunStep.summary, RerunStep.mindmap, RerunStep.detail)
+    if wait and (get_cli_context().output_mode == "json" or single_output):
         try:
             for event in api.stream_task_events(rerun_id):
                 if event.get("type") in {"completed", "failed", "cancelled", "deleted"}:
@@ -355,12 +358,13 @@ def rerun(
         except KeyboardInterrupt:
             raise typer.Exit(130)
         final = api_call(lambda: api.get_task(rerun_id))
-        if from_step == RerunStep.summary:
-            rewrite = (final.get("result") or {}).get("summary_rewrite") or {}
+        if single_output:
+            key = f"{from_step.value}_rewrite"
+            rewrite = (final.get("result") or {}).get(key) or {}
             if rewrite.get("status") in {"failed", "cancelled"}:
                 emit_error(
-                    "summary_rewrite_" + rewrite["status"],
-                    rewrite.get("error") or final.get("message") or "摘要未更新",
+                    key + "_" + rewrite["status"],
+                    rewrite.get("error") or final.get("message") or "所选内容未更新",
                     detail={"task_id": rerun_id, "archive": final.get("status")}, exit_code=1,
                 )
         emit(final, text=_task_text(final))

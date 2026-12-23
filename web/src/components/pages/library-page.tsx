@@ -55,10 +55,11 @@ function SplitViewGroup({ folderId, all = false, filters, active, onOpen, onFirs
   selectionMode: boolean; selected: Set<string>; onSelect: (key: string) => void; onDragging: (value: boolean) => void
 }) {
   const sentinelRef = useRef<HTMLDivElement>(null)
+  const platform = usePlatform()
   const { folders: directoryFolders } = useLibraryDirectory()
   const folderNames = new Map(directoryFolders.map((folder) => [folder.id, folder.name]))
   const scope = all ? {} : folderId ? { folder_id: folderId } : { unclassified: true, include_folders: !!renderFolder }
-  const { archives, folders = EMPTY_FOLDERS, entries, facets, loading, error, refresh, indexing, hasMore, loadingMore, loadMore } = useArchivePage({ page: 1, page_size: 40, ...archiveQueryFilters(filters), ...scope }, "split")
+  const { archives, folders = EMPTY_FOLDERS, entries, facets, loading, error, refresh, indexing, hasMore, loadingMore, loadMore } = useArchivePage({ page: 1, page_size: platform.isNative ? 16 : 40, ...archiveQueryFilters(filters), ...scope }, "split")
   const selectedFolder = useLibraryControls().folder
   useEffect(() => {
     if (folderId === selectedFolder) publishLibraryFacets(facets)
@@ -270,22 +271,30 @@ function SplitViewResult({ contentKey }: { contentKey?: string }) {
   const route = useRoute()
   const platform = usePlatform()
   const narrow = useMediaQuery(LIBRARY_LIST_QUERY)
+  const { online } = useAppAccess()
   const [resolved, setResolved] = useState<{ key: string; archive: ArchiveItem | null; taskId: string | null; error?: string } | null>(null)
   useEffect(() => {
     if (!contentKey) return
     let cancelled = false
     const load = async () => {
-      if (platform.isNative) {
-        const repository = createArchiveRepository(platform)
-        const items = await repository.list(true)
-        const archive = items.find((item) => item.content_key === contentKey || item.path === contentKey) ?? null
-        return { archive, task_id: archive?.task_id ?? null }
+      if (!platform.isNative) return api.library.resolve(contentKey)
+      const repository = createArchiveRepository(platform)
+      if (online && !contentKey.startsWith("offline://")) {
+        try {
+          return await api.library.resolve(contentKey)
+        } catch (error) {
+          // A server rejection must not expose an obsolete local copy.
+          if ((error as { status?: number })?.status) throw error
+        }
       }
-      return api.library.resolve(contentKey)
+      const archive = contentKey.startsWith("offline://")
+        ? await repository.get(contentKey)
+        : (await repository.list(true)).find((item) => item.content_key === contentKey) ?? null
+      return { archive, task_id: archive?.task_id ?? null }
     }
     void load().then((result) => { if (!cancelled) setResolved({ key: contentKey, archive: result.archive, taskId: result.task_id }) }).catch((error) => { if (!cancelled) setResolved({ key: contentKey, archive: null, taskId: null, error: String(error) }) })
     return () => { cancelled = true }
-  }, [contentKey, platform, route.params.generation])
+  }, [contentKey, online, platform, route.params.generation])
   useEffect(() => {
     if (resolved && resolved.key === contentKey && resolved.archive) {
       rememberLibraryArchive(libraryStateFromParams(route.params), resolved.archive)

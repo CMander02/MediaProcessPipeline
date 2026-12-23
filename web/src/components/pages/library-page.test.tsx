@@ -117,6 +117,7 @@ let observerRoot: Element | null = null
 let session = 0
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.platform = { kind: "web", isNative: false }
   mocks.server = `http://localhost/session-${++session}`
   viewport(1440)
   HTMLElement.prototype.scrollIntoView = mocks.scrollIntoView
@@ -133,6 +134,15 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 describe("library view navigation", () => {
+  it("opens the latest Android result from the server before the offline cache exists", async () => {
+    mocks.platform = { kind: "android", isNative: true }
+    viewport(390)
+    openLibrary("#/files?view=split&scope=all")
+    fireEvent.click(screen.getByRole("button", { name: /视频 b/ }))
+    expect((await screen.findByRole("region", { name: "内容详情" })).textContent).toContain("/archives/b")
+    expect(mocks.resolve).toHaveBeenCalledWith("content-b")
+  })
+
   it("opens a grid card as a standalone result and preserves the grid location", async () => {
     const gridLocation = "#/files?q=video&folder=course"
     openLibrary(gridLocation)

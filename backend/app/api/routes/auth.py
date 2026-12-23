@@ -94,6 +94,8 @@ async def capabilities(request: Request, include_compute: bool = True):
         "authenticated": request_is_authenticated(request, settings.api_token),
         "url_submission": True,
         "workflow_version": 2,
+        "single_output_rerun": True,
+        "task_media_retention": True,
         "browser_file_upload": True,
         "browser_folder_upload": True,
         "task_control": True,

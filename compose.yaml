@@ -1,0 +1,18 @@
+services:
+  mpp:
+    image: ${MPP_IMAGE:-ghcr.io/cmander02/mediaprocesspipeline:latest}
+    build: .
+    init: true
+    restart: unless-stopped
+    user: "${MPP_UID:-1000}:${MPP_GID:-1000}"
+    ports:
+      - "127.0.0.1:18000:18000"
+    volumes:
+      - "${MPP_STATE:-./mpp-state}:/state"
+    mem_limit: ${MPP_MEMORY:-896m}
+    cpus: 1.5
+    stop_grace_period: 60s
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"

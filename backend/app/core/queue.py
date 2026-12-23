@@ -25,7 +25,6 @@ from uuid import UUID
 
 from app.core.database import get_task_store
 from app.core.events import TaskEvent, get_event_bus
-from app.core.pipeline_steps.sources import _looks_like_local_path
 from app.core.logging_setup import (
     log_event,
     reset_context,
@@ -34,16 +33,21 @@ from app.core.logging_setup import (
     task_id_var,
     worker_var,
 )
+from app.core.pipeline_steps.sources import _looks_like_local_path
+from app.core.workflow import SINGLE_OUTPUTS
 from app.models.task import Task, TaskStatus, TaskType
 
 logger = logging.getLogger(__name__)
 
-CheckpointStep = Literal["speaker_review", "polish", "analyze", "summary"]
+CheckpointStep = Literal["speaker_review", "polish", "analyze", "summary", "mindmap", "detail"]
 _CHECKPOINT_PREREQUISITES = {
     "speaker_review": ["download", "separate", "transcribe"],
     "polish": ["download", "separate", "transcribe", "speaker_review"],
     "analyze": ["download", "separate", "transcribe", "speaker_review", "polish"],
-    "summary": ["download", "separate", "transcribe", "speaker_review", "polish"],
+    **{
+        name: ["download", "separate", "transcribe", "speaker_review", "polish"]
+        for name in SINGLE_OUTPUTS
+    },
 }
 _ANALYSIS_OUTPUTS = (
     "summary.md", "summary.json", "mindmap.md", "mindmap.json", "detail.md", "analysis.json",
@@ -71,7 +75,7 @@ _SPEAKER_OUTPUTS = (
 
 
 def _checkpoint_outputs(task_dir: Path, from_step: CheckpointStep) -> list[Path]:
-    if from_step == "summary":
+    if from_step in SINGLE_OUTPUTS:
         return []
     filenames = _ANALYSIS_OUTPUTS
     if from_step != "analyze":
@@ -113,6 +117,7 @@ def task_is_read_only(task: Task) -> bool:
 def _flush_gpu_models(*, force: bool = False) -> None:
     """Release GPU models when VRAM is constrained or shutdown is forced."""
     import gc
+
     from app.core.compute_device import supports_model_residency
 
     keep_resident = not force and supports_model_residency(probe=False)
@@ -390,6 +395,7 @@ class TaskQueue:
         if task.result and task.result.get("output_dir"):
             try:
                 from pathlib import Path
+
                 from app.core.pipeline import update_metadata_status
                 update_metadata_status(Path(task.result["output_dir"]), "cancelled")
             except Exception:
@@ -489,8 +495,8 @@ class TaskQueue:
 
         if summary_focus is not None and from_step != "summary":
             raise ValueError("摘要侧重点仅适用于单独重写摘要")
-        if from_step == "summary" and workflow is not None:
-            raise ValueError("单独重写摘要时不能修改原任务的流程")
+        if from_step in SINGLE_OUTPUTS and workflow is not None:
+            raise ValueError("单独生成内容时不能修改原任务的流程")
         if workflow is not None:
             from app.core.settings import get_runtime_settings
             from app.core.workflow import snapshot_workflow
@@ -597,18 +603,19 @@ class TaskQueue:
             if metadata is None:
                 raise ValueError("The checkpoint metadata is missing")
             parse_archive_metadata(metadata, task_dir.name)
-            summary_only = from_step == "summary"
+            single_output = from_step in SINGLE_OUTPUTS
             polished = (
-                checkpoint("transcript_polished.srt") if from_step in {"analyze", "summary"} else None
+                checkpoint("transcript_polished.srt")
+                if from_step == "analyze" or single_output else None
             )
-            use_polished = summary_only and has_checkpoint_cues(polished)
+            use_polished = single_output and has_checkpoint_cues(polished)
             raw = None if use_polished else checkpoint("transcript.srt")
             subtitle = (
                 None if use_polished or has_checkpoint_cues(raw)
                 else restore_checkpoint_srt(task_dir, metadata)
             )
             if not use_polished and not has_checkpoint_cues(subtitle or raw):
-                if summary_only:
+                if single_output:
                     raise ValueError("找不到可用的润色字幕、原始字幕或平台字幕")
                 raise ValueError("A raw transcript or platform subtitle checkpoint is required")
             if from_step == "analyze" and not has_checkpoint_cues(polished) and stage_enabled(task, "polish"):
@@ -624,9 +631,10 @@ class TaskQueue:
                 **result, "output_dir": str(task_dir), "_checkpoint_rerun_from": from_step,
             }
             task.result.pop("_summary_focus", None)
-            task.result.pop("summary_rewrite", None)
+            for name in SINGLE_OUTPUTS:
+                task.result.pop(f"{name}_rewrite", None)
             task.result.pop("_checkpoint_cleanup_pending", None)
-            if summary_only:
+            if single_output:
                 if task.status == TaskStatus.COMPLETED:
                     task.result["_summary_origin"] = {
                         "steps": task.completed_steps, "flow": task.flow,
@@ -643,14 +651,17 @@ class TaskQueue:
                 task.result["subtitle_source"] = "platform"
             if from_step in {"polish", "speaker_review"}:
                 task.result.pop("speaker_repair", None)
-            if not summary_only:
+            if not single_output:
                 task.options.pop("speaker_repair", None)
             task.completed_steps = list(_CHECKPOINT_PREREQUISITES[from_step])
-            task.current_step = "analyze" if summary_only else from_step
+            task.current_step = "analyze" if single_output else from_step
             task.progress = self._checkpoint_progress(task.completed_steps)
             task.flow = None
             task.status = TaskStatus.QUEUED
-            task.message = "已排队，使用现有字幕重写摘要" if summary_only else "已重新排队，将基于已有文件断点续做"
+            task.message = (
+                f"已排队，使用现有字幕生成{SINGLE_OUTPUTS[from_step]}"
+                if single_output else "已重新排队，将基于已有文件断点续做"
+            )
             task.completed_at = None
             task.error = None
             task.updated_at = datetime.now()
@@ -666,6 +677,7 @@ class TaskQueue:
     async def repair_speakers(self, task_id: UUID, mode: str, num_speakers: int | None = None) -> bool:
         """Run a speaker-only proposal through the existing serial GPU worker."""
         from uuid import uuid4
+
         from app.services.analysis.speaker_repair import repair_inputs
         store = get_task_store()
         task = store.get(task_id)
@@ -718,8 +730,8 @@ class TaskQueue:
             }, task))
             # Validate the only input of a subtitle-only job before discarding
             # any output. A browser upload has left the staging directory.
-            from app.core.source_resolver import local_source_type
             from app.core.pipeline_steps.sources import _looks_like_local_path
+            from app.core.source_resolver import local_source_type
             if (_looks_like_local_path(task.source) or task.source.startswith("upload://")) and (
                 local_source_type(task.source) == "local_subtitle"
             ):
@@ -970,8 +982,8 @@ class TaskQueue:
 
         # Restore stale tasks from DB
         store = get_task_store()
-        from app.models.task import TaskStatus as TS
         from app.core.pipeline import PipelineStep
+        from app.models.task import TaskStatus as TS
         stale = store.list_by_statuses([TS.QUEUED, TS.PROCESSING])
         for task in stale:
             from app.core.library import task_is_deleting

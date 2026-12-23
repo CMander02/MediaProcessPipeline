@@ -4,6 +4,7 @@
     uv run --no-sync scripts/verify.py --all       every suite, including Android
     python scripts/verify.py                      changes since HEAD
     python scripts/verify.py --staged             staged files in a clean copy
+    python scripts/verify.py --staged --serial    small server, one suite at a time
     python scripts/verify.py --area web --area desktop
 
 --staged is the one to use before committing when the working tree also holds other,
@@ -34,7 +35,7 @@ CHECKS: dict[str, list[tuple[str, str, str]]] = {
     "web": [
         ("version", "web", "npm run version:check"),
         ("lint", "web", "npm run lint"),
-        ("unit tests", "web", "npm test"),
+        ("unit tests", "web", "npm test{vitest_args}"),
         ("types & build", "web", "npm run build"),
     ],
     "backend": [
@@ -42,7 +43,7 @@ CHECKS: dict[str, list[tuple[str, str, str]]] = {
             "pytest",
             ".",
             "{python} -m pytest tests -q -rs -p no:cacheprovider "
-            "-n auto --maxprocesses=4 --dist=loadfile --basetemp={temp}",
+            "-n auto --maxprocesses={pytest_workers} --dist=loadfile --basetemp={temp}",
         ),
     ],
     "desktop": [
@@ -159,20 +160,26 @@ def run_command(
         return status
 
 
-def run_checks(areas: list[str], base: Path, temp: Path, deadline: float, verbose: bool):
+def run_checks(
+    areas: list[str], base: Path, temp: Path, deadline: float, verbose: bool, serial: bool,
+):
     def run_area(area: str) -> list[tuple[str, str, float]]:
         env = dict(os.environ, PYTHONUTF8="1")
         if area == "android":
             # cap update writes plugin metadata here. Unit tests need no copy of web/dist.
             (base / "web/android/app/src/main/assets/public").mkdir(parents=True, exist_ok=True)
             env["GRADLE_OPTS"] = env.get("GRADLE_OPTS", "") + (
-                " -Dorg.gradle.daemon=false -Dorg.gradle.workers.max=2"
+                f" -Dorg.gradle.daemon=false -Dorg.gradle.workers.max={1 if serial else 2}"
             )
         results = []
         for label, directory, command in CHECKS[area]:
             name = f"{area} {label}"
             print(f"==> {name}", flush=True)
-            command = command.format(python=f'"{venv_python()}"', temp=f'"{temp / "cases"}"')
+            command = command.format(
+                python=f'"{venv_python()}"', temp=f'"{temp / "cases"}"',
+                vitest_args=" -- --maxWorkers=1 --testTimeout=20000" if serial else "",
+                pytest_workers=1 if serial else 4,
+            )
             started = time.monotonic()
             status = run_command(command, base / directory, deadline, env, verbose)
             results.append((name, status, time.monotonic() - started))
@@ -180,7 +187,7 @@ def run_checks(areas: list[str], base: Path, temp: Path, deadline: float, verbos
                 break
         return results
 
-    with ThreadPoolExecutor(len(areas)) as pool:
+    with ThreadPoolExecutor(1 if serial else len(areas)) as pool:
         return [row for group in pool.map(run_area, areas) for row in group]
 
 
@@ -193,6 +200,10 @@ def main() -> int:
     )
     parser.add_argument(
         "--staged", action="store_true", help="check only the staged changes in a clean copy"
+    )
+    parser.add_argument(
+        "--serial", action="store_true",
+        help="run suites sequentially, one test/build worker each, with a 60-minute budget",
     )
     parser.add_argument("--all", action="store_true", help="run every suite")
     parser.add_argument("--area", action="append", choices=sorted(CHECKS), help="run these suites")
@@ -215,15 +226,16 @@ def main() -> int:
         print("No code areas changed (docs or config only): no checks to run.")
         return 0
     verbose = args.verbose or bool(os.environ.get("CI"))
+    budget = 3600 if args.serial else BUDGET_SECONDS
     with tempfile.TemporaryDirectory(prefix="mpp-verify-") as folder:
         temp = Path(folder)
         with staged_copy(temp / "source") if args.staged else nullcontext(ROOT) as base:
-            results = run_checks(areas, base, temp, start + BUDGET_SECONDS, verbose)
+            results = run_checks(areas, base, temp, start + budget, verbose, args.serial)
     elapsed = time.monotonic() - start
-    print(f"\nSummary ({elapsed:.1f}s total, {BUDGET_SECONDS}s budget)")
+    print(f"\nSummary ({elapsed:.1f}s total, {budget}s budget)")
     for name, status, seconds in results:
         print(f"  {status:<7} {name:<22} {seconds:6.1f}s")
-    if elapsed > BUDGET_SECONDS:
+    if elapsed > budget:
         print("Verification exceeded the time budget.")
         return 1
     return 0 if all(status == "PASS" for _, status, _ in results) else 1

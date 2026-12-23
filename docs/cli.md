@@ -119,7 +119,7 @@ mpp task watch REF
 mpp task cancel [REF...] [--all-active]
 mpp task pause REF...
 mpp task resume [REF...] [--all-paused]
-mpp task rerun REF [--checkpoint|--full] [--from speaker_review|polish|analyze|summary] [--focus TEXT] [--wait]
+mpp task rerun REF [--checkpoint|--full] [--from speaker_review|polish|analyze|summary|mindmap|detail] [--focus TEXT] [--wait]
 mpp task delete [REF...] [--status failed|cancelled] --yes
 mpp task cleanup-duplicates [--apply] [--yes]
 mpp retry REF [--new]
@@ -129,6 +129,8 @@ mpp retry --all-failed
 任务引用支持完整 UUID、唯一 ID 前缀以及 `@last`、`@fail`、`@run`、`@queued`、`@paused`、`@completed`、`@active`。多匹配前缀会返回候选并使用退出码 4。
 
 `mpp task rerun REF --from summary --focus "说明结论、反例和适用范围" --wait` 只生成摘要，优先使用已保存的润色稿。可省略 `--focus`。仅 `summary` 接受该选项。写入失败时保留原摘要。已完成的任务会恢复完成状态，单次重写的失败或取消记录在 `result.summary_rewrite` 中。此时 `--wait` 返回退出码 1。
+
+`mpp task rerun REF --from mindmap --wait` 只生成思维导图，`--from detail` 只生成详情。两者都保留摘要和字幕。生成失败或取消时分别检查 `result.mindmap_rewrite`、`result.detail_rewrite`。
 
 `task rerun --from speaker_review|polish|analyze` 会清除指定阶段及其下游的旧产物，再使用已有字幕重新处理。启用润色的任务使用 `--from analyze` 时需要已有润色稿。`retry` 恢复暂停任务，或从失败和取消任务的 checkpoint 重跑。`--new` 按原任务参数另建任务。
 

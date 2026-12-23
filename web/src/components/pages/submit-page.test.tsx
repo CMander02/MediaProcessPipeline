@@ -12,10 +12,10 @@ vi.mock("@/lib/router", () => ({ navigate: vi.fn() }))
 vi.mock("@/hooks/use-library-directory", () => ({ useLibraryDirectory: () => ({ folders: [] }), libraryChanged: vi.fn() }))
 vi.mock("@/lib/notify", () => ({ notifySuccess: vi.fn() }))
 vi.mock("@/hooks/use-active-tasks", () => ({ useActiveTasks: () => ({ tasks: [], loaded: true }) }))
-const server = vi.hoisted(() => ({ version: 2 }))
+const server = vi.hoisted(() => ({ version: 2, retention: false }))
 vi.mock("@/hooks/use-app-access-context", () => ({ useAppAccess: () => ({
   online: true, authExpired: false,
-  capabilities: { mode: "local", workflow_version: server.version, authenticated: true, url_submission: true, browser_file_upload: true,
+  capabilities: { mode: "local", task_media_retention: server.retention, workflow_version: server.version, authenticated: true, url_submission: true, browser_file_upload: true,
     browser_folder_upload: true, task_control: true, settings: true, filesystem_browse: true,
     local_path_submission: true, open_local_folder: true, archive_mutation: true },
 }) }))
@@ -62,6 +62,7 @@ const openCollection = () => fireEvent.click(screen.getByRole("button", { name: 
 
 beforeEach(() => {
   server.version = 2
+  server.retention = false
   vi.spyOn(api.execution, "nodes").mockResolvedValue({ enabled: false, preferred_worker_id: "", offline_policy: "fallback_server", nodes: [] })
   vi.spyOn(api.settings, "get").mockResolvedValue({} as never)
   vi.spyOn(api.tasks, "list").mockResolvedValue([])
@@ -73,6 +74,18 @@ beforeEach(() => {
   })) }))
 })
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.mocked(navigate).mockReset(); vi.mocked(notifySuccess).mockReset() })
+
+it("defaults browser submissions to audio and can discard media after processing", async () => {
+  server.retention = true
+  render(<SubmitPage />)
+  enter("https://example.com/text")
+  const media = screen.getByRole("combobox", { name: /处理后保留/ })
+  expect(media).toHaveValue("audio")
+  fireEvent.change(media, { target: { value: "text" } })
+  await submit()
+  await waitFor(() => expect(api.tasks.importSources).toHaveBeenCalledWith(["https://example.com/text"],
+    expect.objectContaining({ retain_media: "text" }), { folder_id: null }))
+})
 
 describe("collection selection", () => {
   it("inherits global workflow, uses automatic ASR and applies temporary overrides only to this submission", async () => {

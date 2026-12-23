@@ -100,3 +100,5 @@ backend/tools/bbdown/
 
 # MOSS C++ inference runtime (local binary + ggml DLLs)
 backend/tools/moss-transcribe/
+/mpp-state/
+/mpp-state-*.tgz

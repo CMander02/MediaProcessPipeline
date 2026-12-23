@@ -478,3 +478,27 @@ def test_portable_archive_keeps_declared_audio_task_type_without_media(tmp_path,
     assert item["has_audio"] is True
     assert item["media_file"] is None
     assert item["media_is_external"] is True
+
+
+def test_compact_changes_keep_tombstones_and_previews_do_not_advance_cursor(tmp_path, sync_client):
+    service = get_archive_sync_service()
+    first = _archive(tmp_path, "first", "旧记录")
+    service.flush_changes()
+    (first / "summary.md").write_text("更新后的摘要", encoding="utf-8")
+    service.mark_changed(first)
+    service.flush_changes()
+    second = _archive(tmp_path, "second", "新记录")
+    service.flush_changes()
+    params = {"compact": True, "recent": 1, "limit": 1}
+    result = sync_client.get("/api/sync/changes", params=params).json()
+    assert result["next_cursor"] == 2
+    assert result["has_more"]
+    assert len(result["recent"]) == 1
+    assert result["recent"][0]["revision"] == 3
+    assert len(service.changes(0, 10)["changes"]) == 3
+    import shutil
+    shutil.rmtree(second)
+    service.reconcile()
+    result = sync_client.get("/api/sync/changes", params={**params, "cursor": 2}).json()
+    assert result["changes"][0]["operation"] == "delete"
+    assert not result["recent"]

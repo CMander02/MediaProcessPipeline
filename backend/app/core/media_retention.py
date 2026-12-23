@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+import subprocess
+import tempfile
 import threading
 from contextlib import contextmanager
 from pathlib import Path, PureWindowsPath
@@ -329,6 +331,10 @@ def _sync_removed_paths(directory, cleaned, errors, *, policy=None):
     for task in store.list(limit=-1):
         if _task_uses_directory(task, directory):
             result = _clear_removed_paths(task.result, directory, removed)
+            if policy in ("audio", "text") and result:
+                result["metadata"] = metadata
+                if policy == "audio":
+                    result["audio_path"] = metadata["file_path"]
             if result != task.result:
                 store.update_status(task.id, task.status, result=result)
     get_archive_sync_service().flush_changes()
@@ -519,13 +525,17 @@ class MediaRetentionService:
             }
 
     @uses_workspace
-    def apply(self, path: str, policy: MediaPolicy | None = None, *, files: list[str]) -> dict:
+    def apply(
+        self, path: str, policy: MediaPolicy | None = None, *, files: list[str],
+        replacement_audio: Path | None = None,
+    ) -> dict:
         from app.core.artifacts import get_artifact_store
         from app.core.database import get_task_store
 
         with _lock:
             preview = self.preview(path, policy)
             directory = Path(preview["path"])
+            applied_policy = "audio" if replacement_audio else preview["policy"]
             selected = set(files)
             cleaned, errors = [], []
             candidates = [
@@ -533,7 +543,16 @@ class MediaRetentionService:
             ]
             if candidates:
                 metadata = _read(directory / "metadata.json")
-                metadata["media_retention_policy"] = preview["policy"]
+                if replacement_audio:
+                    audio = managed_child(replacement_audio, directory)
+                    if not audio.is_file() or not audio.stat().st_size:
+                        raise ValueError("Replacement audio is missing")
+                    record_media(
+                        directory, audio, "source", playback=True,
+                        regenerate_from=metadata.get("source_url"),
+                    )
+                    metadata["file_path"] = str(audio)
+                metadata["media_retention_policy"] = applied_policy
                 metadata["media_retention_applied"] = True
                 get_artifact_store().write(
                     metadata.get("task_id"),
@@ -557,7 +576,7 @@ class MediaRetentionService:
                 except (OSError, ValueError) as exc:
                     errors.append({"path": item["path"], "error": str(exc)})
             if cleaned:
-                _sync_removed_paths(directory, cleaned, errors, policy=preview["policy"])
+                _sync_removed_paths(directory, cleaned, errors, policy=applied_policy)
             return {
                 **self.preview(path, policy),
                 "cleaned": cleaned,
@@ -571,6 +590,53 @@ _service = MediaRetentionService()
 
 def get_media_retention_service() -> MediaRetentionService:
     return _service
+
+
+def _retain_task_media(service, task, policy):
+    """Apply only the submission's choice to a finished, managed archive."""
+    path = task.result["output_dir"]
+    preview = service.preview(path, "text")
+    directory = Path(preview["path"])
+    candidates = [entry for entry in preview["entries"] if entry["delete"]]
+    if preview["protected_reason"] or not candidates:
+        return
+    if policy == "text":
+        return service.apply(path, "text", files=[entry["path"] for entry in candidates])
+
+    # Do not guess which track to retain in a multi-source archive.
+    sources = [entry for entry in candidates if entry["role"] == "source"]
+    if len(sources) != 1:
+        return
+    source = managed_child(directory / sources[0]["path"], directory)
+    if source.suffix.lower() not in {".mp4", ".mkv", ".avi", ".webm", ".mov", ".m4v"}:
+        return
+    before = source.stat()
+    # Reserve a fresh path so an existing recording can never be overwritten.
+    with tempfile.NamedTemporaryFile(
+        dir=directory, prefix="audio-", suffix=".m4a", delete=False,
+    ) as f:
+        audio = Path(f.name)
+    try:
+        subprocess.run(
+            ["ffmpeg", "-nostdin", "-loglevel", "error", "-xerror", "-y",
+             "-protocol_whitelist", "file,pipe,crypto,data", "-i", str(source),
+             "-map", "0:a:0", "-vn", "-c:a", "aac", "-b:a", "96k", str(audio)],
+            check=True, capture_output=True,
+        )
+        if not audio.stat().st_size:
+            raise ValueError("Empty audio track")
+    except Exception:
+        audio.unlink(missing_ok=True)
+        raise
+    with _lock:
+        after = source.stat()
+        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            audio.unlink(missing_ok=True)
+            return
+        result = service.apply(path, "text", files=[sources[0]["path"]], replacement_audio=audio)
+        if not result["cleaned"] and not result["errors"]:
+            audio.unlink(missing_ok=True)
+        return result
 
 
 def cleanup_completed_task(task) -> None:
@@ -589,9 +655,11 @@ def cleanup_completed_task(task) -> None:
     logger = logging.getLogger(__name__)
 
     try:
-        result = get_media_retention_service().cleanup_intermediates(
-            task.result["output_dir"], dry_run=False
-        )
+        service = get_media_retention_service()
+        result = service.cleanup_intermediates(task.result["output_dir"], dry_run=False)
+        policy = task.options.get("retain_media")
+        if policy in ("audio", "text"):
+            result = _retain_task_media(service, task, policy) or result
         if result["cleaned"] or result["errors"]:
             log_event(
                 logger,

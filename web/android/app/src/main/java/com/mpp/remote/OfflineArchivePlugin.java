@@ -290,13 +290,19 @@ public class OfflineArchivePlugin extends Plugin {
     private void performSync(String serverUrl, String token) throws Exception {
         verifyWorkspace(requestJson(serverUrl + "/api/sync/status", token));
         long cursor = database.getLongMeta("cursor", 0);
+        boolean firstPage = true;
         boolean hasMore = true;
         while (hasMore) {
             JSONObject response = requestJson(
-                serverUrl + "/api/sync/changes?cursor=" + cursor + "&limit=" + CHANGE_PAGE_SIZE,
+                serverUrl + "/api/sync/changes?cursor=" + cursor + "&limit=" + CHANGE_PAGE_SIZE
+                    + "&compact=true" + (firstPage ? "&recent=16" : ""),
                 token
             );
             verifyWorkspace(response);
+            if (firstPage) {
+                firstPage = false;
+                prepareRecentText(serverUrl, token, cursor, response.optJSONArray("recent"));
+            }
             JSONArray changes = response.optJSONArray("changes");
             if (changes == null) changes = new JSONArray();
             for (int index = 0; index < changes.length(); index++) {
@@ -311,7 +317,7 @@ public class OfflineArchivePlugin extends Plugin {
                     JSONObject snapshot = change.optJSONObject("archive");
                     if (snapshot == null) throw new IOException("同步记录缺少归档内容");
                     try {
-                        prepared = prepareArchive(serverUrl, token, archiveId, revision, snapshot);
+                        prepared = prepareArchive(serverUrl, token, archiveId, revision, snapshot, false);
                     } catch (SyncException error) {
                         if (error.status != 404) throw error;
                         // A newer tombstone can make an older upsert unavailable while paging.
@@ -343,12 +349,37 @@ public class OfflineArchivePlugin extends Plugin {
         }
     }
 
+    // Show recent text before downloading any covers or processing the historical backlog.
+    // Never replace a previously complete offline copy with a partial one.
+    private void prepareRecentText(String serverUrl, String token, long cursor, JSONArray recent) throws Exception {
+        if (recent == null) return;
+        for (int i = 0; i < Math.min(16, recent.length()); i++) {
+            checkSync();
+            JSONObject snapshot = recent.getJSONObject(i);
+            String id = normalizeArchiveId(snapshot.getString("archive_id"));
+            long revision = snapshot.getLong("revision");
+            if (revision <= cursor || database.hasArchive(id)) continue;
+            try {
+                PreparedChange preview = prepareArchive(serverUrl, token, id, revision, snapshot, true);
+                if (preview == null) continue;
+                synchronized (this) {
+                    checkSync();
+                    database.applyChanges(Collections.singletonList(preview), cursor);
+                }
+                emitProgress("最新正文已可离线阅读");
+            } catch (SyncException error) {
+                if (error.status != 404) throw error;
+            }
+        }
+    }
+
     private PreparedChange prepareArchive(
         String serverUrl,
         String token,
         String archiveId,
         long revision,
-        JSONObject snapshot
+        JSONObject snapshot,
+        boolean textOnly
     ) throws Exception {
         JSONObject manifest = requestJson(
             serverUrl + "/api/sync/archives/" + Uri.encode(archiveId) + "/manifest",
@@ -360,6 +391,7 @@ public class OfflineArchivePlugin extends Plugin {
         List<FileRecord> records = new ArrayList<>();
         for (int index = 0; index < files.length(); index++) {
             JSONObject entry = files.getJSONObject(index);
+            if (textOnly && !entry.getString("relative_path").matches("(?i)[^/]+\\.(md|json|srt|vtt|txt)")) continue;
             records.add(new FileRecord(
                 entry.getString("relative_path"),
                 entry.getString("sha256").toLowerCase(Locale.ROOT),
@@ -368,12 +400,13 @@ public class OfflineArchivePlugin extends Plugin {
             ));
         }
 
+        if (textOnly && records.isEmpty()) return null;
         totalFiles += records.size();
         for (FileRecord record : records) totalBytes += record.size;
         emitProgress("正在同步「" + snapshot.optString("title", "资料") + "」");
 
         File finalDirectory = archiveDirectory(archiveId);
-        File stageDirectory = new File(tempRoot(), archiveId + "/" + revision);
+        File stageDirectory = new File(tempRoot(), archiveId + "/" + revision + (textOnly ? "-text" : ""));
         ensureDirectory(stageDirectory, "无法创建同步临时目录");
 
         ExecutorService executor = Executors.newFixedThreadPool(DOWNLOAD_WORKERS);
@@ -812,6 +845,14 @@ public class OfflineArchivePlugin extends Plugin {
         synchronized int countArchives() {
             try (Cursor cursor = getReadableDatabase().rawQuery("SELECT COUNT(*) FROM archives", null)) {
                 return cursor.moveToFirst() ? cursor.getInt(0) : 0;
+            }
+        }
+
+        synchronized boolean hasArchive(String archiveId) {
+            try (Cursor cursor = getReadableDatabase().rawQuery(
+                "SELECT 1 FROM archives WHERE archive_id = ?", new String[]{archiveId}
+            )) {
+                return cursor.moveToFirst();
             }
         }
 

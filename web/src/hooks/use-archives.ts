@@ -89,7 +89,7 @@ export function useArchives(lite = true, enabled = true) {
       archiveCache.set(cacheKey, items)
       if (activeKey.current !== cacheKey) return
       setArchives(items)
-      if (online) preloadThumbnails(items)
+      if (online && !platform.isNative) preloadThumbnails(items)
       setError(null)
     } catch (e) {
       setError(String(e))
@@ -99,7 +99,7 @@ export function useArchives(lite = true, enabled = true) {
         if (showInitialLoader) setLoading(false)
       }
     }
-  }, [cacheKey, lite, enabled, online, repository])
+  }, [cacheKey, lite, enabled, online, platform.isNative, repository])
 
   const removeArchive = useCallback((path: string) => {
     setArchives((current) => {
