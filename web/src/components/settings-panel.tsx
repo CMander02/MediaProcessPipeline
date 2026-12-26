@@ -672,6 +672,14 @@ export function SettingsPanel() {
           setResult={(result) => setYoutubeCheck({ key: youtubeKey, result })} />
       case "twitter":
         return <TwitterCard {...sourceProps} onStatusChange={setTwitterStatus} />
+      case "lexfridman":
+        return (
+          <PlaceholderSection
+            title="Lex Fridman Podcast"
+            description="粘贴 lexfridman.com 的单集或逐字稿链接。直接读取官方逐字稿，保留章节、说话人和时间戳。无需登录或下载音视频。"
+            comingSoon={false}
+          />
+        )
       case "xiaoyuzhou":
         return (
           <PlaceholderSection

@@ -18,10 +18,25 @@ _KNOWN_SCHEMELESS_HOST_SUFFIXES = (
     "xhslink.com",
     "zhihu.com",
     "xiaoyuzhoufm.com",
+    "lexfridman.com",
     "podcasts.apple.com",
     "youtube.com",
     "youtu.be",
 )
+
+
+def lexfridman_slug(url: str) -> str | None:
+    """Single-post paths only. Episode and transcript URLs share an identity."""
+    parsed = urlparse(url)
+    if parsed.hostname not in {"lexfridman.com", "www.lexfridman.com"}:
+        return None
+    path = parsed.path.lower().rstrip("/")
+    if not re.fullmatch(r"/[a-z0-9]+(?:-[a-z0-9]+)*", path):
+        return None
+    slug = path[1:].removesuffix("-transcript")
+    if slug in {"podcast", "transcripts", "contact", "about", "hiring", "survey", "ama", "blog"}:
+        return None
+    return slug
 
 
 def normalize_source_input(source: str) -> str:

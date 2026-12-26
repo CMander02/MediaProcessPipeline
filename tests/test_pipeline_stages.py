@@ -795,6 +795,32 @@ async def test_note_checkpoint_uses_note_stage_without_asr(runtime, subtype):
 
 
 @pytest.mark.asyncio
+async def test_lexfridman_archives_linked_transcript_without_audio(runtime, monkeypatch):
+    from app.services.archiving.archive import get_archive_service
+    from app.services.ingestion.platform import lexfridman
+
+    html = """
+    <h1 class="entry-title">Transcript for Test | Lex Fridman Podcast #507</h1>
+    <h2 id="chapter0_start">Start</h2>
+    <div class="ts-segment"><span class="ts-name">Guest</span>
+    <span class="ts-timestamp"><a href="https://youtu.be/test?t=0">(00:00:00)</a></span>
+    <span class="ts-text">Testing the official transcript.</span></div>
+    """
+    monkeypatch.setattr(lexfridman.webpage, "_get_text_with_retries", lambda *a, **kw: (html, ""))
+    task = create_task("https://lexfridman.com/test-transcript/")
+    await pipeline.run_pipeline(task)
+    runtime.asr.assert_not_awaited()
+    runtime.polish.assert_not_awaited()
+    directory = Path(task.result["output_dir"])
+    assert "archive" in task.completed_steps
+    assert "https://youtu.be/test?t=0" in (directory / "source.md").read_text(encoding="utf-8")
+    assert (directory / "summary.md").exists()
+    archive = get_archive_service().get_archive(directory)
+    assert archive["metadata"]["platform"] == "lexfridman"
+    assert not archive["has_audio"] and not archive["has_video"]
+
+
+@pytest.mark.asyncio
 async def test_fresh_url_download_renames_directory_and_finishes(runtime, monkeypatch):
     import shutil
 

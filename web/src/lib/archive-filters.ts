@@ -1,3 +1,5 @@
+import { lexFridmanSlug } from "./source-input"
+
 export type MediaFilter = "all" | "video" | "audio" | "image" | "text"
 
 export type ArchiveSort = "processed_desc" | "created_desc" | "created_asc" | "published_desc" | "title_asc"
@@ -29,6 +31,7 @@ export type SourceFilter =
   | "webpage"
   | "zhihu"
   | "xiaoyuzhou"
+  | "lexfridman"
   | "apple_podcast"
   | "local"
   | "other"
@@ -65,6 +68,7 @@ export const SOURCE_FILTER_OPTIONS: SourceFilterOption[] = [
   { value: "webpage", label: "Webpage", platform: "webpage" },
   { value: "zhihu", label: "知乎", platform: "zhihu" },
   { value: "xiaoyuzhou", label: "小宇宙", platform: "xiaoyuzhou" },
+  { value: "lexfridman", label: "Lex Fridman", platform: "lexfridman" },
   { value: "apple_podcast", label: "Apple Podcasts", platform: "apple_podcast" },
   { value: "local", label: "本地文件" },
   { value: "other", label: "其他来源" },
@@ -81,6 +85,7 @@ export function normalizeSourceFilter(value: unknown): SourceFilter {
   if (key === "webpage" || key === "web" || key === "generic_webpage" || key === "url") return "webpage"
   if (key === "zhihu") return "zhihu"
   if (key === "xiaoyuzhou") return "xiaoyuzhou"
+  if (key === "lexfridman") return "lexfridman"
   if (key === "apple" || key === "apple_podcast") return "apple_podcast"
   if (key === "local" || key === "local_file" || key === "local_video" || key === "local_audio") return "local"
   return "other"
@@ -102,6 +107,7 @@ const ARCHIVE_PLATFORM_LABELS: Record<string, string> = {
   xiaohongshu: "小红书",
   xhs: "小红书",
   xiaoyuzhou: "小宇宙",
+  lexfridman: "Lex Fridman Podcast",
   xyz: "小宇宙",
   youtube: "YouTube",
   yt: "YouTube",
@@ -129,7 +135,9 @@ export function resolveArchivePlatform(metadata?: Record<string, unknown> | null
   for (const field of [metadata.source_url, metadata.webpage_url, metadata.url]) {
     if (typeof field !== "string" || !field.trim()) continue
     try {
-      const host = new URL(field.trim()).hostname.toLowerCase()
+      const url = new URL(field.trim())
+      if (lexFridmanSlug(url)) return "lexfridman"
+      const host = url.hostname.toLowerCase()
       if (host.includes("xiaoyuzhoufm.com")) return "xiaoyuzhou"
       if (host.includes("xiaohongshu.com") || host.includes("xhslink.com")) return "xiaohongshu"
       if (host.includes("bilibili.com") || host.includes("b23.tv")) return "bilibili"

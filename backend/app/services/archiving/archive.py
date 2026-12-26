@@ -298,7 +298,7 @@ class ArchiveService:
             has_video = True
             media_is_external = media_file is None
         if not metadata.get("media_retention_applied") and not has_video and not has_audio and (
-            declared_media_type in {"audio", "podcast", "meeting"}
+            (declared_media_type in {"audio", "podcast", "meeting"} and declared_subtype != "text_note")
             or declared_subtype in {"audio", "podcast_episode", "local_audio"}
         ):
             has_audio = True

@@ -13,6 +13,7 @@ import { cn } from "@/lib/utils"
 const PLATFORM_SURFACE_STYLES: Record<string, string> = {
   zhihu: "from-sky-500/12 via-blue-500/8 to-transparent dark:from-sky-400/18 dark:via-blue-500/10",
   xiaoyuzhou: "from-violet-500/12 via-indigo-500/8 to-transparent dark:from-violet-400/18 dark:via-indigo-500/10",
+  lexfridman: "from-zinc-600/15 via-slate-500/8 to-transparent dark:from-zinc-400/20 dark:via-slate-500/10",
   xiaohongshu: "from-rose-500/12 via-pink-500/8 to-transparent dark:from-rose-400/18 dark:via-pink-500/10",
   apple_podcast: "from-purple-500/12 via-fuchsia-500/8 to-transparent dark:from-purple-400/18 dark:via-fuchsia-500/10",
   bilibili: "from-cyan-500/12 via-sky-500/8 to-transparent dark:from-cyan-400/18 dark:via-sky-500/10",

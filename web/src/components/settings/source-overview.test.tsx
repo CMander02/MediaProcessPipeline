@@ -29,7 +29,8 @@ describe("source overview", () => {
     )
 
     const list = screen.getByRole("list", { name: "来源状态" })
-    expect(within(list).getAllByRole("listitem")).toHaveLength(6)
+    expect(within(list).getAllByRole("listitem")).toHaveLength(7)
+    expect(stateOf("Lex Fridman")).toBe("无需登录")
     expect(stateOf("哔哩哔哩")).toBe("3 天后过期")
     expect(stateOf("YouTube")).toBe("登录来源待检测")
     expect(stateOf("X")).toBe("未登录 · 长文需要")

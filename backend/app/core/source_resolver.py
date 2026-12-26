@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from app.core.source_normalization import normalize_source_input
+from app.core.source_normalization import lexfridman_slug, normalize_source_input
 
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".avi", ".webm", ".mov", ".flv", ".wmv"}
 AUDIO_EXTENSIONS = {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".aac", ".opus", ".wma"}
@@ -45,6 +45,7 @@ class SourceFlow:
             "xiaohongshu",
             "zhihu",
             "xiaoyuzhou",
+            "lexfridman",
             "apple_podcast",
             "webpage",
             "twitter",
@@ -91,6 +92,7 @@ FLOW_LABELS = {
     "url_image_note": "图文笔记解析",
     "url_text_note": "文本笔记解析",
     "podcast_asr": "播客音频 ASR",
+    "lexfridman_transcript": "Lex Fridman 官方逐字稿",
 }
 
 FLOW_STEPS: dict[str, list[FlowStep]] = {
@@ -157,6 +159,12 @@ FLOW_STEPS: dict[str, list[FlowStep]] = {
     "url_text_note": [
         FlowStep("resolve", "识别文本"),
         FlowStep("download", "抽取正文"),
+        FlowStep("analyze", "生成摘要与导图"),
+        FlowStep("archive", "归档"),
+    ],
+    "lexfridman_transcript": [
+        FlowStep("resolve", "识别 Lex Fridman 播客"),
+        FlowStep("download", "提取官方逐字稿"),
         FlowStep("analyze", "生成摘要与导图"),
         FlowStep("archive", "归档"),
     ],
@@ -260,6 +268,13 @@ def resolve_source_flow(
         try_subtitles = bool(prefer_platform_subtitles and not force_asr)
         flow_id = "url_platform_video_subtitle" if try_subtitles else "url_platform_video_asr"
         branch = "subtitle" if try_subtitles else "asr"
+    elif lexfridman_slug(source):
+        platform = "lexfridman"
+        content_subtype = "text_note"
+        ingestor = "lexfridman"
+        flow_id = "lexfridman_transcript"
+        branch = "note"
+        requires_uvr = False
     elif ytdlp._is_xiaoyuzhou_url(source):
         platform = "xiaoyuzhou"
         content_subtype = "podcast_episode"
@@ -329,6 +344,10 @@ def flow_from_metadata(
         return base
     if subtype == "image_note":
         flow_id = "url_image_note"
+        branch = "note"
+        requires_uvr = False
+    elif platform == "lexfridman":
+        flow_id = "lexfridman_transcript"
         branch = "note"
         requires_uvr = False
     elif subtype == "text_note" or platform in {"webpage", "zhihu"}:

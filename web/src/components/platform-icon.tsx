@@ -1,6 +1,7 @@
 import { getPlatformLabel } from "@/lib/archive-filters"
 import applePodcastsSvg from "@/assets/platform-icons/apple-podcasts.svg"
 import bilibiliSvg from "@/assets/platform-icons/bilibili.svg"
+import lexFridmanIcon from "@/assets/platform-icons/lexfridman.png"
 import webpageSvg from "@/assets/platform-icons/webpage.svg"
 import xTwitterSvg from "@/assets/platform-icons/x-twitter.svg"
 import xiaohongshuSvg from "@/assets/platform-icons/xiaohongshu.svg"
@@ -15,6 +16,7 @@ const PLATFORM_ICONS: Record<string, { src: string; label: string }> = {
   bilibili_opus: { src: bilibiliSvg, label: "哔哩哔哩" },
   bilibili_video: { src: bilibiliSvg, label: "哔哩哔哩" },
   bili: { src: bilibiliSvg, label: "哔哩哔哩" },
+  lexfridman: { src: lexFridmanIcon, label: "Lex Fridman Podcast" },
   webpage: { src: webpageSvg, label: "网页" },
   web: { src: webpageSvg, label: "网页" },
   generic_webpage: { src: webpageSvg, label: "网页" },
@@ -45,8 +47,7 @@ interface PlatformIconProps {
 }
 
 /**
- * Renders a brand-color SVG icon for the platform when available.
- * Falls back to a small text badge for platforms without an icon (e.g. xiaoyuzhou).
+ * Renders a platform icon or a small text badge when no icon is available.
  */
 export function PlatformIcon({ platform, className, uploader, iconOnly }: PlatformIconProps) {
   if (!platform) return null

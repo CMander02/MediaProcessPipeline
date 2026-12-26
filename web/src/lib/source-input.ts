@@ -28,10 +28,20 @@ function trimUrl(value: string): string {
   return value.replace(/[.,;:!?)\]}>]+$/, "")
 }
 
+export function lexFridmanSlug(url: URL): string | null {
+  if (!/^(?:www\.)?lexfridman\.com$/.test(url.hostname)) return null
+  const path = url.pathname.toLowerCase().replace(/\/+$/, "")
+  if (!/^\/[a-z0-9]+(?:-[a-z0-9]+)*$/.test(path)) return null
+  const slug = path.slice(1).replace(/-transcript$/, "")
+  return ["podcast", "transcripts", "contact", "about", "hiring", "survey", "ama", "blog"].includes(slug) ? null : slug
+}
+
 export function platformOf(url: string): string {
   let host = ""
   try {
-    host = new URL(url).hostname.toLowerCase().replace(/^(?:www|m)\./, "")
+    const parsed = new URL(url)
+    if (lexFridmanSlug(parsed)) return "lexfridman"
+    host = parsed.hostname.toLowerCase().replace(/^(?:www|m)\./, "")
   } catch {
     return "webpage"
   }
@@ -54,6 +64,8 @@ export function sourceKey(value: string): string {
     return value.trim().toLowerCase()
   }
   const host = url.hostname.toLowerCase().replace(/^(?:www|m)\./, "")
+  const slug = lexFridmanSlug(url)
+  if (slug) return `lexfridman:${slug}`
   const bv = value.match(BV_RE)
   if (bv) {
     const part = url.searchParams.get("p") ?? "1"

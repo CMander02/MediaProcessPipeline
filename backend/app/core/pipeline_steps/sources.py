@@ -22,6 +22,7 @@ _DOWNLOAD_RESOLVES_TITLE_ROUTES = {
     "zhihu",
     "bilibili_opus",
     "xiaoyuzhou",
+    "lexfridman",
     "apple_podcast",
     "webpage",
     "twitter",

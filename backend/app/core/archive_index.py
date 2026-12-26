@@ -13,6 +13,8 @@ from datetime import datetime, timezone
 from functools import cmp_to_key, lru_cache
 from urllib.parse import parse_qs, urlsplit
 
+from app.core.source_normalization import lexfridman_slug
+
 
 def source_filter(metadata: dict) -> str:
     aliases = {
@@ -33,6 +35,7 @@ def source_filter(metadata: dict) -> str:
         "url": "webpage",
         "zhihu": "zhihu",
         "xiaoyuzhou": "xiaoyuzhou",
+        "lexfridman": "lexfridman",
         "apple": "apple_podcast",
         "apple_podcast": "apple_podcast",
         "local": "local",
@@ -157,7 +160,7 @@ ORDERING = {
 STATUSES = ("processing", "paused", "failed", "completed")
 SOURCES = (
     "xiaohongshu", "bilibili", "youtube", "x", "webpage", "zhihu",
-    "xiaoyuzhou", "apple_podcast", "local", "other",
+    "xiaoyuzhou", "lexfridman", "apple_podcast", "local", "other",
 )
 
 # Library status of an indexed archive, derived from the task status copied into metadata.json.
@@ -197,6 +200,8 @@ def source_key(value) -> str | None:
     for prefix in ("www.", "m."):
         if host.startswith(prefix):
             host = host[len(prefix):]
+    if host == "lexfridman.com" and (slug := lexfridman_slug(value)):
+        return f"lexfridman:{slug}"
     query = parse_qs(parsed.query)
     bv = re.search(r"(?:^|/)(BV[0-9A-Za-z]{10})(?:/|$)", parsed.path)
     bvid = bv.group(1) if bv else (query.get("bvid") or [""])[0]

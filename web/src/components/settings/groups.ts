@@ -61,6 +61,7 @@ export const GROUPS: GroupDef[] = [
       { id: "youtube", title: "YouTube", keywords: "YouTube 字幕 中文 翻译 自动翻译 cookies.txt 浏览器 cookies 代理" },
       { id: "twitter", title: "X", keywords: "X Twitter 推特 登录 长文" },
       { id: "xiaoyuzhou", title: "小宇宙", keywords: "小宇宙 播客 单集 m4a" },
+      { id: "lexfridman", title: "Lex Fridman", keywords: "lexfridman.com podcast transcript 播客 单集 逐字稿" },
       { id: "xiaohongshu", title: "小红书", keywords: "小红书 图文笔记 图片获取顺序 登录 浏览器采集" },
       { id: "zhihu", title: "知乎", keywords: "知乎 想法 回答 浏览器兜底 后台最小化" },
     ],

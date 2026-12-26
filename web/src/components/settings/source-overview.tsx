@@ -89,6 +89,7 @@ export function SourceOverview({
     { id: "youtube", title: "YouTube", state: youtubeState(settings, youtube) },
     { id: "twitter", title: "X", state: twitterState(twitter) },
     { id: "xiaoyuzhou", title: "小宇宙", state: NO_LOGIN },
+    { id: "lexfridman", title: "Lex Fridman", state: NO_LOGIN },
     { id: "xiaohongshu", title: "小红书", state: xiaohongshuState(xiaohongshu) },
     { id: "zhihu", title: "知乎", state: NO_LOGIN },
   ]

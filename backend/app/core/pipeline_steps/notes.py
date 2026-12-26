@@ -135,6 +135,9 @@ async def _write_note_fallback_outputs(
 ) -> tuple[dict[str, Any], dict[str, Any], str]:
     if analysis is None:
         analysis = _fallback_note_analysis(combined_text)
+        if metadata.platform == "lexfridman":
+            analysis["content_type"] = "podcast"
+            analysis["speakers_detected"] = len(metadata.extra.get("speakers") or [])
         analysis["_fallback"] = {"reason": reason}
         await _write_text_artifact(
             task,
@@ -817,7 +820,10 @@ async def _process_image_note(
         if d.get("text"):
             label = f"图片 {d['index'] + 1}"
             combined_parts.append(f"### {label}\n{d['text']}")
-    if source_text:
+    if source_text and metadata.platform == "lexfridman":
+        # Keep clickable timestamps in source.md, omit repetitive URLs from model input.
+        combined_parts.insert(0, re.sub(r"\[([\d:]+)\]\(https?://[^)]+\)", r"\1", source_text))
+    elif source_text:
         body_label = "网页正文" if metadata.platform == "webpage" else "笔记正文"
         combined_parts.insert(0, f"### {body_label}\n{source_text}")
     combined_text = "\n\n".join(combined_parts)
@@ -859,16 +865,19 @@ async def _process_image_note(
         )
 
     # Analyze + summarize + mindmap using combined text
+    description = source_text or metadata.description
+    if metadata.platform == "lexfridman":
+        description = ", ".join(metadata.extra.get("speakers") or [])
     video_metadata = {
         "uploader": metadata.uploader,
-        "description": source_text or metadata.description,
+        "description": description,
         "tags": metadata.tags,
         "chapters": None,
     }
     mindmap_metadata = {
         "title": metadata.title,
         "uploader": metadata.uploader,
-        "description": source_text or metadata.description,
+        "description": description,
         "chapters": None,
     }
 

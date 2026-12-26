@@ -3,6 +3,17 @@ import { describe, expect, it } from "vitest"
 import { isMediaFile, isMediaFileName, isSubtitleFileName, parseSources, platformOf, removeSourceText, sourceKey } from "./source-input"
 
 describe("parseSources", () => {
+  it("groups Lex Fridman episodes with their official transcripts", () => {
+    const episode = "https://lexfridman.com/boris-cherny-katelyn-lesse"
+    const transcript = episode + "-transcript/?ref=share#chapter1"
+    expect(platformOf(transcript)).toBe("lexfridman")
+    expect(parseSources(episode + "\n" + transcript).entries).toMatchObject([
+      { key: "lexfridman:boris-cherny-katelyn-lesse", platform: "lexfridman" },
+    ])
+    expect(platformOf("https://lexfridman.com/podcast/")).toBe("webpage")
+    expect(platformOf("https://otherlexfridman.com/foo-transcript/")).toBe("webpage")
+  })
+
   it("reads one source per link and keeps only the link from share texts", () => {
     const { entries, unrecognized } = parseSources([
       "【零基础平面设计】 https://b23.tv/AbCdEf 复制打开",

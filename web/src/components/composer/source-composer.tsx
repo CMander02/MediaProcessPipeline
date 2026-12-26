@@ -539,7 +539,7 @@ export function SourceComposer({ mode, onSubmitted, onCancel, onNavigate }: Sour
           className="max-h-48 min-h-20 resize-none text-base"
         />
         <p className="text-sm leading-relaxed text-muted-foreground">
-          支持 B站、YouTube、小红书、X、知乎、小宇宙、播客和网页链接，也可以粘贴带链接的分享文字。
+          支持 B站、YouTube、小红书、X、知乎、小宇宙、Lex Fridman、播客和网页链接，也可以粘贴带链接的分享文字。
           {capabilities.browser_file_upload && "可直接拖入音视频或 SRT、VTT 字幕。"}
         </p>
       </div>

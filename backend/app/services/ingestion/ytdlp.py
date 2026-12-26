@@ -18,6 +18,7 @@ from app.core.logging_setup import log_event
 from app.core.public_urls import public_urlopen as urllib_urlopen
 from app.core.paths import get_workspace_paths
 from app.core.settings import get_runtime_settings
+from app.core.source_normalization import lexfridman_slug
 from app.models import ChapterInfo, MediaMetadata, MediaType
 from app.services.ingestion.platform.bilibili.subtitle_download import (
     _download_bilibili_subtitle as _subtitle_download_download_bilibili_subtitle,
@@ -215,6 +216,14 @@ class YtdlpService:
             return self._download_bilibili_note(url, output_dir)
         if _is_bilibili_url(url):
             return self._download_bilibili(url, output_dir)
+        if lexfridman_slug(url):
+            from app.services.ingestion.platform.lexfridman import fetch_metadata
+
+            info = fetch_metadata(url, output_dir)
+            return {
+                "url": url, "title": info["title"], "file_path": None,
+                "video_path": None, "info": info,
+            }
         if _is_xiaoyuzhou_url(url):
             return self._download_xiaoyuzhou(url, output_dir)
         if _is_apple_podcast_url(url):
@@ -958,6 +967,10 @@ class YtdlpService:
         if _is_bilibili_url(url):
             info = self._fetch_bilibili_metadata(url)
             return info
+        if lexfridman_slug(url):
+            from app.services.ingestion.platform.lexfridman import fetch_metadata
+
+            return fetch_metadata(url)
         if _is_xiaoyuzhou_url(url):
             from app.services.ingestion.platform.xiaoyuzhou.api import (
                 fetch_metadata as fetch_xiaoyuzhou_metadata,

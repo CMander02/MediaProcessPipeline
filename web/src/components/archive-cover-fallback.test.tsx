@@ -17,6 +17,12 @@ describe("resolveArchivePlatform and Xiaoyuzhou / fallback cover", () => {
     expect(resolveArchivePlatform({ platform: "zhihu" })).toBe("zhihu")
   })
 
+  it("shows the Lex Fridman icon for transcript links", () => {
+    const platform = resolveArchivePlatform({ source_url: "https://lexfridman.com/guest-transcript/" })
+    render(<PlatformIcon platform={platform} iconOnly />)
+    expect(screen.getByRole("img", { name: "Lex Fridman Podcast" })).toBeInTheDocument()
+  })
+
   it("renders brand SVG icon for xiaoyuzhou", () => {
     render(<PlatformIcon platform="xiaoyuzhou" />)
     const img = screen.getByRole("img", { name: "小宇宙" })
